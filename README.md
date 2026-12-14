@@ -71,6 +71,18 @@ TVTest のプラグインメニューで WhisperCaption を有効にし、パネ
 
 **履歴はセッション単位です。** 「クリア」、選局、サービス・音声ストリームの変更、リセット、無効化で消去されます（一時停止中でも同じです）。必要な内容は事前に保存してください。
 
+## ローカル翻訳（任意）
+
+確定した字幕を同じ PC 上の [llama-server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) に送り、OpenAI 互換の `/v1/chat/completions` で翻訳できます。既定では無効です。音声は送信しません。
+
+1. 通常のチャット形式で翻訳指示を受け付ける GGUF モデルを用意し、別途サーバーを起動します。例は `llama-server.exe -m "D:\models\model.gguf" --host 127.0.0.1 --port 8080 --alias local` です。
+2. 英語音声を日本語に訳す場合、プラグイン設定の「言語」を `en` にし、「確定した文を翻訳する」をオンにします。翻訳先は `ja`、ポートは `8080`、モデル名は `local` です。ポートとモデル名はサーバーの設定に合わせてください。
+3. 「原文も併記する」をオンにすると、上段に原文、下段に訳文を表示します。途中結果の原文はパネルだけに表示します。
+
+翻訳は確定した字幕ごとに順番に実行します。履歴と TXT・SRT・WebVTT には処理済みの字幕が表示設定に従って入ります。時刻は元の発話のものです。翻訳待ちの文は保存されません。選局やクリアで処理待ちの文と古い応答を破棄します。
+
+接続失敗、タイムアウト（10 秒）、応答形式の不備がある場合は「翻訳失敗（原文）」と表示し、その文は原文で残します。処理待ちが 4 件を超えると古い分は原文で残します。接続先は `127.0.0.1` 固定で認証には対応していません。専用の入力テンプレートが必要なモデルは、サーバー側で調整が必要な場合があります。
+
 ## 設定
 
 TVTest の設定の「プラグイン」で WhisperCaption を選び、「設定...」を押すと設定ダイアログが開きます。モデル（フォルダー内の `.bin` を一覧表示）、言語、スレッド数、GPU の使用、推論の間隔、確定する長さ、無音とみなす音量、起動時の字幕表示を変更でき、OK で ini に保存されます。範囲外の値は保存されず、入力欄に理由が表示されます。
@@ -101,6 +113,13 @@ LengthMs=10000
 SilenceLevel=100
 ; 字幕の初期状態
 Overlay=1
+; ローカル翻訳 (1 で有効)
+Translate=0
+TranslationPort=8080
+TranslationModel=local
+TargetLanguage=ja
+; 翻訳時に原文も併記
+ShowOriginal=0
 ```
 
 ## 仕組みと注意点
@@ -141,11 +160,19 @@ ctest --test-dir build --output-on-failure
 
 テストは `build\test\` に Plugins と同じ構成を作って実行するので、`build\Plugins\` は変更しません。
 
+翻訳の結合テストは上記のモデル指定ビルド後に Python 3 で実行できます。ローカルの模擬サーバーに接続し、日本語の応答と不正な応答時の原文表示を検証します。
+
+```bat
+python tests/translation.py build
+python tests/translation.py build --both
+python tests/translation.py build --failure
+```
+
 ## ファイル構成
 
 | パス | 内容 |
 |---|---|
-| `src\` | プラグイン本体（`WhisperCaption.cpp`）、認識処理（`Recognizer.cpp/.h`）、設定と設定ダイアログ（`Settings.cpp/.h`、`WhisperCaption.rc`） |
+| `src\` | プラグイン本体（`WhisperCaption.cpp`）、認識処理（`Recognizer.cpp/.h`）、翻訳（`Translator.cpp`）、設定と設定ダイアログ（`Settings.cpp/.h`、`WhisperCaption.rc`） |
 | `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanamitm/TVTest](https://github.com/nanamitm/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
 | `third_party\whisper.cpp` | whisper.cpp（git submodule、MIT ライセンス） |
 | `tests\` | 結合テスト用ホストと ctest 用スクリプト |

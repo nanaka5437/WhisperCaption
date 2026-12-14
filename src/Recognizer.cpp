@@ -197,13 +197,23 @@ void Recognizer::Start(const RecognizerSettings &settings)
 		m_Running = false;
 	}
 	Reset();
-	m_Worker = std::thread(&Recognizer::Run, this, settings);
+	try {
+		if (settings.Translation.Enabled)
+			m_Translator = std::thread(&Recognizer::Translate, this, settings.Translation);
+		m_Worker = std::thread(&Recognizer::Run, this, settings);
+	} catch (...) {
+		Stop();
+		throw;
+	}
 }
 
 void Recognizer::Reset()
 {
 	std::lock_guard lock(m_Mutex);
 	++m_Generation;
+	m_Pending.clear();
+	m_LastSource.clear();
+	m_TranslationStatus.clear();
 	m_Count = 0;
 	m_Skipped = 0;
 	m_PausedAt = GetTickCount64(); // A new session starts now, even while paused.
@@ -220,8 +230,11 @@ void Recognizer::Stop()
 	{
 		std::lock_guard lock(m_Mutex);
 		m_Stop = true;
+		m_Queued.notify_one();
 		m_Changed.notify_one();
 	}
+	if (m_Translator.joinable())
+		m_Translator.join();
 	if (m_Worker.joinable())
 		m_Worker.join();
 }
@@ -244,6 +257,7 @@ void Recognizer::SetPaused(bool paused)
 	// No overlap with the audio after the pause, so nothing repeats. Clearing it
 	// also hides the caption while paused.
 	m_Result.Last.clear();
+	m_LastSource.clear();
 	// Keep a loading or error message.
 	if (m_Running)
 		m_Result.Status = ActiveStatus();
@@ -277,8 +291,20 @@ bool Recognizer::Poll(Transcript &result)
 	if (!m_Dirty)
 		return false;
 	result = m_Result;
+	if (m_Running && !m_Paused)
+		result.Status += m_TranslationStatus;
 	m_Dirty = false;
 	return true;
+}
+
+// Called under m_Mutex. Pending translations may finish during a pause.
+void Recognizer::Publish(Transcript::Cue cue, unsigned epoch)
+{
+	if (epoch == m_Epoch && !m_Paused)
+		m_Result.Last = cue.Text;
+	m_Result.History += cue.Clock + L"  " + cue.Text + L"\r\n";
+	m_Result.Cues.push_back(std::move(cue));
+	m_Dirty = true;
 }
 
 void Recognizer::SetStatus(const std::wstring &status)
@@ -465,11 +491,15 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		if (commit) {
 			for (auto &cue : cues) {
 				// The 200 ms overlap can repeat the last phrase. Drop exact repeats.
-				if (cue.Text == m_Result.Last)
+				if (cue.Text == m_LastSource)
 					continue;
-				m_Result.Last = cue.Text;
-				m_Result.History += cue.Clock + L"  " + cue.Text + L"\r\n";
-				m_Result.Cues.push_back(std::move(cue));
+				m_LastSource = cue.Text;
+				if (settings.Translation.Enabled) {
+					m_Pending.push_back({std::move(cue), epoch});
+					m_Queued.notify_one();
+				} else {
+					Publish(std::move(cue), epoch);
+				}
 			}
 			m_Result.Partial.clear();
 		} else {

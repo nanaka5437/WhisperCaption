@@ -229,6 +229,8 @@ static int SettingsTest()
 		CHECK(Item(dialog, IDC_MODEL) == L"ggml-large-v3-turbo-q5_0.bin");
 		CHECK(Item(dialog, IDC_DIRECTORY).empty());
 		CHECK(Item(dialog, IDC_LANGUAGE) == L"ja");
+		CHECK(!IsDlgButtonChecked(dialog, IDC_TRANSLATE));
+		CHECK(Item(dialog, IDC_TARGET) == L"ja" && Item(dialog, IDC_PORT) == L"8080");
 		CHECK(Item(dialog, IDC_THREADS).empty());
 		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_LENGTH) == L"10000" && Item(dialog, IDC_SILENCE) == L"100");
 		CHECK(IsDlgButtonChecked(dialog, IDC_GPU) && IsDlgButtonChecked(dialog, IDC_OVERLAY));
@@ -243,6 +245,11 @@ static int SettingsTest()
 			SetDlgItemTextW(dialog, IDC_STEP, L"3000");
 			SetDlgItemTextW(dialog, IDC_MODEL, L"b.bin");
 			SetDlgItemTextW(dialog, IDC_LANGUAGE, L"en");
+			CheckDlgButton(dialog, IDC_TRANSLATE, BST_CHECKED);
+			CheckDlgButton(dialog, IDC_BOTH, BST_CHECKED);
+			SetDlgItemTextW(dialog, IDC_ALIAS, L"test-model");
+			SetDlgItemTextW(dialog, IDC_TARGET, L"fr");
+			SetDlgItemTextW(dialog, IDC_PORT, L"8181");
 			SetDlgItemTextW(dialog, IDC_THREADS, L"4");
 			CheckDlgButton(dialog, IDC_OVERLAY, BST_UNCHECKED);
 			Press(dialog, IDOK);
@@ -254,6 +261,9 @@ static int SettingsTest()
 	CHECK(IniValue(ini, L"StepMs") == L"3000");
 	CHECK(IniValue(ini, L"Model") == L"b.bin");
 	CHECK(IniValue(ini, L"Language") == L"en");
+	CHECK(IniValue(ini, L"Translate") == L"1" && IniValue(ini, L"ShowOriginal") == L"1");
+	CHECK(IniValue(ini, L"TranslationModel") == L"test-model");
+	CHECK(IniValue(ini, L"TranslationPort") == L"8181" && IniValue(ini, L"TargetLanguage") == L"fr");
 	CHECK(IniValue(ini, L"Threads") == L"4");
 	CHECK(IniValue(ini, L"Overlay") == L"0");
 	CHECK(IniValue(ini, L"Gpu") == L"1");
@@ -339,7 +349,8 @@ int main(int argc, char **argv)
 	CHECK(argc == 3 || argc == 4);
 	SetConsoleOutputCP(CP_UTF8);
 	std::wstring device;
-	if (argc == 4) {
+	const bool mock = argc == 4 && !strcmp(argv[3], "mock");
+	if (argc == 4 && !mock) {
 		device = !strcmp(argv[3], "cpu") ? L" (CPU)" : L" (GPU)";
 		if (device == L" (CPU)")
 			HideCuda();
@@ -427,6 +438,18 @@ int main(int argc, char **argv)
 		CHECK(Text(panel.hwndItem, 103).empty()); // Partial cleared after the commit
 		return history;
 	};
+
+	if (mock) {
+		const auto history = transcribe();
+		const bool fallback = expected == L"country";
+		CHECK((history.find(L"翻訳テスト") == std::wstring::npos) == fallback);
+		CHECK((Text(panel.hwndItem, 101).find(L"翻訳失敗") != std::wstring::npos) == fallback);
+		CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
+		CHECK(finish());
+		DestroyWindow(param.hwndApp);
+		FreeLibrary(dll);
+		return 0;
+	}
 
 	for (int session = 1; session <= 2; ++session) {
 		if (session == 2) {

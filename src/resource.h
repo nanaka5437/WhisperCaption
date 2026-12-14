@@ -19,5 +19,10 @@
 #define IDC_SILENCE           1010
 #define IDC_OVERLAY           1011
 #define IDC_DEFAULTS          1012
+#define IDC_TRANSLATE         1013
+#define IDC_PORT              1014
+#define IDC_TARGET            1015
+#define IDC_ALIAS             1016
+#define IDC_BOTH              1017
 #define IDC_MESSAGE_ICON      1020
 #define IDC_MESSAGE_TEXT      1021

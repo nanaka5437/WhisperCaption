@@ -6,6 +6,7 @@
 
 // The settings as stored in WhisperCaption.ini, [Settings] section.
 struct PluginSettings {
+	TranslationSettings Translation;
 	std::wstring Model = L"ggml-large-v3-turbo-q5_0.bin"; // Relative to the folder, or a full path
 	std::wstring Directory;     // Empty: the WhisperCaption folder next to the plugin
 	std::wstring Language = L"ja";

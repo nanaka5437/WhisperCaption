@@ -90,6 +90,7 @@ class WhisperCaption final : public TVTest::CTVTestPlugin {
 	Recognizer m_Client;
 	Transcript m_Text;
 	HWND m_Panel = nullptr, m_Overlay = nullptr, m_Video = nullptr;
+	bool m_Translating = false;
 	bool m_Enabled = false, m_Show = true, m_Paused = false;
 	RecognizerSettings m_Settings;
 	PluginSettings m_Stored;  // As in the ini
@@ -221,6 +222,7 @@ private:
 		m_Text = {};
 		m_Expires = 0;
 		try {
+			m_Translating = m_Settings.Translation.Enabled;
 			m_Client.Start(m_Settings);
 		} catch (...) {
 			m_Text.Status = L"認識を開始できませんでした";
@@ -256,6 +258,7 @@ private:
 			return false;
 		SetLayeredWindowAttributes(m_Overlay, 0, 220, LWA_ALPHA);
 		try {
+			m_Translating = m_Settings.Translation.Enabled;
 			m_Client.Start(m_Settings);
 		} catch (...) {
 			Disable();
@@ -579,14 +582,15 @@ private:
 	{
 		Transcript next;
 		if (m_Client.Poll(next)) {
-			if (next.Last != m_Text.Last || next.Partial != m_Text.Partial) {
+			if (next.Last != m_Text.Last || next.Cues.size() != m_Text.Cues.size()
+					|| (!m_Translating && next.Partial != m_Text.Partial)) {
 				m_Expires = GetTickCount64() + 5000;
 				InvalidateRect(m_Overlay, nullptr, FALSE);
 			}
 			m_Text = std::move(next);
 			RefreshPanel();
 		}
-		if (!m_Show || GetTickCount64() >= m_Expires || (m_Text.Last.empty() && m_Text.Partial.empty())) {
+		if (!m_Show || GetTickCount64() >= m_Expires || (m_Text.Last.empty() && (m_Translating || m_Text.Partial.empty()))) {
 			ShowWindow(m_Overlay, SW_HIDE);
 			return;
 		}
@@ -642,12 +646,17 @@ private:
 		auto tail = [width](const std::wstring &text) {
 			return text.substr(text.size() > size_t(width) ? text.size() - width : 0);
 		};
-		if (m_Text.Partial.empty() && m_Text.Last.size() > size_t(width)) {
+		const std::wstring partial = m_Translating ? L"" : m_Text.Partial;
+		const auto split = m_Text.Last.find(L"\r\n");
+		if (split != std::wstring::npos) {
+			line(tail(m_Text.Last.substr(0, split)), 0, RGB(255, 255, 255));
+			line(tail(m_Text.Last.substr(split + 2)), mid, RGB(255, 255, 255));
+		} else if (partial.empty() && m_Text.Last.size() > size_t(width)) {
 			line(tail(m_Text.Last.substr(0, m_Text.Last.size() - width)), 0, RGB(255, 255, 255));
 			line(tail(m_Text.Last), mid, RGB(255, 255, 255));
 		} else {
-			line(tail(m_Text.Last), m_Text.Partial.empty() ? mid / 2 : 0, RGB(255, 255, 255));
-			line(tail(m_Text.Partial), mid, RGB(255, 226, 120));
+			line(tail(m_Text.Last), partial.empty() ? mid / 2 : 0, RGB(255, 255, 255));
+			line(tail(partial), mid, RGB(255, 226, 120));
 		}
 		SelectObject(dc, old);
 		EndPaint(hwnd, &ps);

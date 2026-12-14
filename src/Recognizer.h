@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <deque>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,7 +20,15 @@ struct Transcript {
 	unsigned Session = 0;
 };
 
+struct TranslationSettings {
+	bool Enabled = false, Both = false;
+	int Port = 8080;
+	std::wstring Model = L"local", Target = L"ja";
+	bool operator==(const TranslationSettings &) const = default;
+};
+
 struct RecognizerSettings {
+	TranslationSettings Translation;
 	std::wstring Directory;     // Folder containing whisper.dll and ggml*.dll
 	std::wstring Model;         // Full path of the ggml model file
 	std::string Language = "ja";
@@ -44,6 +53,16 @@ public:
 	bool Poll(Transcript &result);
 
 private:
+	void Translate(TranslationSettings settings);
+	void Publish(Transcript::Cue cue, unsigned epoch);
+	struct Pending {
+		Transcript::Cue Cue;
+		unsigned Epoch;
+	};
+	std::deque<Pending> m_Pending;
+	std::condition_variable m_Queued;
+	std::thread m_Translator;
+	std::wstring m_LastSource, m_TranslationStatus;
 	void Run(RecognizerSettings settings);
 	void Recognize(const RecognizerSettings &settings, struct whisper_context *ctx);
 	void SetStatus(const std::wstring &status);

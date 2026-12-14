@@ -35,6 +35,7 @@ add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
 add_library(WhisperCaption SHARED
     src/WhisperCaption.cpp
     src/WhisperCaption.rc
+    src/Translator.cpp
     src/Recognizer.cpp
     src/Recognizer.h
     src/Settings.cpp
@@ -52,7 +53,7 @@ set_target_properties(WhisperCaption PROPERTIES
 target_include_directories(WhisperCaption PRIVATE sdk)
 target_compile_definitions(WhisperCaption PRIVATE UNICODE _UNICODE)
 target_compile_options(WhisperCaption PRIVATE /utf-8 /W4)
-target_link_libraries(WhisperCaption PRIVATE whisper ggml delayimp)
+target_link_libraries(WhisperCaption PRIVATE whisper ggml delayimp windowsapp)
 target_link_options(WhisperCaption PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
 
 # Lay out build/Plugins exactly as TVTest's Plugins folder expects:

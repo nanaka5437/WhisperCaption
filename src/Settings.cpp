@@ -96,6 +96,12 @@ void Show(HWND dialog, const SettingsDialog &self, const PluginSettings &s)
 	SetDlgItemTextW(dialog, IDC_DIRECTORY, s.Directory.c_str());
 	SetDlgItemTextW(dialog, IDC_MODEL, s.Model.c_str());
 	ListModels(dialog, self);
+	const auto &t = s.Translation;
+	CheckDlgButton(dialog, IDC_TRANSLATE, t.Enabled ? BST_CHECKED : BST_UNCHECKED);
+	CheckDlgButton(dialog, IDC_BOTH, t.Both ? BST_CHECKED : BST_UNCHECKED);
+	SetDlgItemInt(dialog, IDC_PORT, t.Port, FALSE);
+	SetDlgItemTextW(dialog, IDC_ALIAS, t.Model.c_str());
+	SetDlgItemTextW(dialog, IDC_TARGET, t.Target.c_str());
 	SetDlgItemTextW(dialog, IDC_LANGUAGE, s.Language.c_str());
 	SetDlgItemTextW(dialog, IDC_THREADS, s.Threads ? std::to_wstring(s.Threads).c_str() : L"");
 	CheckDlgButton(dialog, IDC_GPU, s.Gpu ? BST_CHECKED : BST_UNCHECKED);
@@ -126,6 +132,22 @@ bool Read(HWND dialog, PluginSettings &s)
 			|| !ReadNumber(dialog, IDC_LENGTH, LengthRange, s.LengthMs)
 			|| !ReadNumber(dialog, IDC_SILENCE, SilenceRange, s.SilenceLevel))
 		return false;
+	auto &t = s.Translation;
+	t.Enabled = IsDlgButtonChecked(dialog, IDC_TRANSLATE) == BST_CHECKED;
+	t.Both = IsDlgButtonChecked(dialog, IDC_BOTH) == BST_CHECKED;
+	t.Model = GetText(dialog, IDC_ALIAS);
+	t.Target = GetText(dialog, IDC_TARGET);
+	if (!ReadNumber(dialog, IDC_PORT, {1, 65535}, t.Port))
+		return false;
+	if (t.Model.empty() || t.Model.size() >= MAX_PATH) {
+		Refuse(dialog, IDC_ALIAS, L"llama-server のモデル名を入力してください。");
+		return false;
+	}
+	if (t.Target.empty() || t.Target.size() > 16 || t.Target.find_first_not_of(
+			L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-") != std::wstring::npos) {
+		Refuse(dialog, IDC_TARGET, L"ja、en などの言語コードを入力してください。");
+		return false;
+	}
 	s.Gpu = IsDlgButtonChecked(dialog, IDC_GPU) == BST_CHECKED;
 	s.Overlay = IsDlgButtonChecked(dialog, IDC_OVERLAY) == BST_CHECKED;
 	return true;
@@ -194,6 +216,11 @@ void PluginSettings::Load(const std::wstring &ini)
 	const PluginSettings defaults;
 	Model = text(L"Model", defaults.Model);
 	Directory = text(L"Directory", L"");
+	Translation.Enabled = number(L"Translate", 0) != 0;
+	Translation.Both = number(L"ShowOriginal", 0) != 0;
+	Translation.Port = Clamp(number(L"TranslationPort", 8080), {1, 65535});
+	Translation.Model = text(L"TranslationModel", defaults.Translation.Model);
+	Translation.Target = text(L"TargetLanguage", defaults.Translation.Target);
 	Language = text(L"Language", defaults.Language);
 	Threads = number(L"Threads", 0);
 	if (Threads)
@@ -214,6 +241,11 @@ bool PluginSettings::Save(const std::wstring &ini) const
 	};
 	bool ok = write(L"Model", Model);
 	ok &= write(L"Directory", Directory);
+	ok &= write(L"Translate", Translation.Enabled ? L"1" : L"0");
+	ok &= write(L"ShowOriginal", Translation.Both ? L"1" : L"0");
+	ok &= write(L"TranslationPort", std::to_wstring(Translation.Port));
+	ok &= write(L"TranslationModel", Translation.Model);
+	ok &= write(L"TargetLanguage", Translation.Target);
 	ok &= write(L"Language", Language);
 	ok &= write(L"Threads", Threads ? std::to_wstring(Threads) : L"");
 	ok &= write(L"Gpu", Gpu ? L"1" : L"0");
@@ -229,6 +261,8 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 	RecognizerSettings s;
 	s.Directory = Directory.empty() ? defaultDirectory : Directory;
 	s.Model = IsRelativePath(Model) ? s.Directory + L"\\" + Model : Model;
+	s.Translation = Translation;
+	s.Language.clear();
 	for (wchar_t c : Language) { // Language codes are ASCII ("ja", "en", "auto").
 		if (c < 0x80)
 			s.Language += static_cast<char>(c);
@@ -244,7 +278,7 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 
 bool PluginSettings::SameRecognition(const PluginSettings &other) const
 {
-	return Model == other.Model && Directory == other.Directory && Language == other.Language
+	return Translation == other.Translation && Model == other.Model && Directory == other.Directory && Language == other.Language
 		&& Threads == other.Threads && Gpu == other.Gpu && StepMs == other.StepMs
 		&& LengthMs == other.LengthMs && SilenceLevel == other.SilenceLevel;
 }
@@ -271,7 +305,10 @@ void CreateDefaultIni(const std::wstring &path)
 		L"; 無音とみなす音量 (RMS × 10000)。BGM で誤認識が多いときは上げます\r\n"
 		L"SilenceLevel=100\r\n"
 		L"; 字幕の初期状態 (1: 表示 / 0: 非表示)\r\n"
-		L"Overlay=1\r\n";
+		L"Overlay=1\r\n"
+		L"; 確定文をローカルの llama-server で翻訳する (1 で有効)\r\n"
+		L"Translate=0\r\nTranslationPort=8080\r\nTranslationModel=local\r\n"
+		L"TargetLanguage=ja\r\nShowOriginal=0\r\n";
 	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
 		CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
