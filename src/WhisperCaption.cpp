@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
+#include <uxtheme.h>
 #include <algorithm>
 #include <fstream>
 #include "Recognizer.h"
@@ -12,6 +13,7 @@
 #pragma warning(pop)
 
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 namespace {
 constexpr wchar_t WindowClass[] = L"TVTest WhisperCaption";
@@ -29,6 +31,13 @@ std::wstring Timestamp(std::wstring time, bool vtt)
 	time[dot] = vtt ? L'.' : L',';
 	time.resize(dot + 4, L'0');
 	return time;
+}
+
+// Moves each channel of a color by n, clamped to 0..255.
+COLORREF Shift(COLORREF color, int n)
+{
+	auto c = [n](int v) { return static_cast<BYTE>(std::clamp(v + n, 0, 255)); };
+	return RGB(c(GetRValue(color)), c(GetGValue(color)), c(GetBValue(color)));
 }
 
 void SaveTranscript(HWND owner, const Transcript transcript)
@@ -79,6 +88,10 @@ class WhisperCaption final : public TVTest::CTVTestPlugin {
 	ULONGLONG m_Expires = 0;
 	int m_FontSize = 0;
 	HFONT m_Font = nullptr, m_PanelFont = nullptr;
+	// The panel follows TVTest's panel colors, so it is dark in dark mode.
+	COLORREF m_PanelText = 0, m_PanelBack = 0;
+	HBRUSH m_PanelBrush = nullptr;
+	bool m_Dark = false;
 
 public:
 	bool GetPluginInfo(TVTest::PluginInfo *info) override
@@ -122,6 +135,9 @@ public:
 		if (m_Panel)
 			DestroyWindow(m_Panel);
 		UnregisterClassW(WindowClass, g_hinstDLL);
+		if (m_PanelBrush)
+			DeleteObject(m_PanelBrush);
+		m_PanelBrush = nullptr;
 		return true;
 	}
 
@@ -278,6 +294,9 @@ private:
 			if (self.m_Enabled)
 				self.m_Client.Reset();
 			break;
+		case TVTest::EVENT_COLORCHANGE:
+			self.UpdateColors();
+			break;
 		case TVTest::EVENT_PANELITEM_NOTIFY:
 			if (reinterpret_cast<TVTest::PanelItemEventInfo *>(param)->Event == TVTest::PANEL_ITEM_EVENT_CREATE) {
 				auto &item = *reinterpret_cast<TVTest::PanelItemCreateEventInfo *>(param);
@@ -304,11 +323,107 @@ private:
 		control(Status, L"STATIC", L"", SS_CENTERIMAGE);
 		control(History, L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
 		control(Partial, L"STATIC", L"", SS_NOPREFIX);
-		control(Overlay, L"BUTTON", L"字幕", BS_AUTOCHECKBOX | WS_TABSTOP);
-		control(Save, L"BUTTON", L"保存", WS_TABSTOP);
-		control(Clear, L"BUTTON", L"クリア", WS_TABSTOP);
-		CheckDlgButton(hwnd, Overlay, m_Show ? BST_CHECKED : BST_UNCHECKED);
+		// Owner-drawn: the themed controls ignore the panel colors.
+		control(Overlay, L"BUTTON", L"字幕", BS_OWNERDRAW | WS_TABSTOP);
+		control(Save, L"BUTTON", L"保存", BS_OWNERDRAW | WS_TABSTOP);
+		control(Clear, L"BUTTON", L"クリア", BS_OWNERDRAW | WS_TABSTOP);
+		UpdateColors();
 		RefreshPanel();
+	}
+
+	void UpdateColors()
+	{
+		m_PanelText = m_pApp->GetColor(L"PanelText");
+		m_PanelBack = m_pApp->GetColor(L"PanelBack");
+		m_Dark = 3 * GetRValue(m_PanelBack) + 6 * GetGValue(m_PanelBack) + GetBValue(m_PanelBack) < 1280;
+		if (m_PanelBrush)
+			DeleteObject(m_PanelBrush);
+		m_PanelBrush = CreateSolidBrush(m_PanelBack);
+		if (!m_Panel)
+			return;
+		// Dark scroll bar for the history.
+		SetWindowTheme(GetDlgItem(m_Panel, History), m_Dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+		RedrawWindow(m_Panel, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+	}
+
+	// Draws the buttons in the panel colors. Overlay is drawn as a check box.
+	void DrawButton(const DRAWITEMSTRUCT &item)
+	{
+		HDC dc = item.hDC;
+		RECT r = item.rcItem;
+		const int dpi = GetDpiForWindow(item.hwndItem);
+		const int sign = m_Dark ? 1 : -1; // Lighter on dark panels, darker on light ones.
+		const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+		const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+		const COLORREF border = Shift(m_PanelBack, sign * 70);
+		const COLORREF text = disabled ? Shift(m_PanelBack, sign * 80) : m_PanelText;
+		auto fill = [dc](const RECT &area, COLORREF color) {
+			HBRUSH brush = CreateSolidBrush(color);
+			FillRect(dc, &area, brush);
+			DeleteObject(brush);
+		};
+		auto frame = [dc](const RECT &area, COLORREF color) {
+			HBRUSH brush = CreateSolidBrush(color);
+			FrameRect(dc, &area, brush);
+			DeleteObject(brush);
+		};
+		fill(r, m_PanelBack);
+		RECT label = r;
+		UINT format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+		if (item.CtlID == Overlay) {
+			const int size = MulDiv(13, dpi, 96), x = r.left + MulDiv(6, dpi, 96);
+			const int y = (r.top + r.bottom - size) / 2;
+			RECT box{x, y, x + size, y + size};
+			fill(box, Shift(m_PanelBack, sign * (pressed ? 25 : 12)));
+			frame(box, border);
+			if (m_Show) {
+				HPEN pen = CreatePen(PS_SOLID, std::max(1, size / 7), text);
+				auto old = SelectObject(dc, pen);
+				const POINT check[] = {
+					{x + size * 2 / 10, y + size / 2},
+					{x + size * 4 / 10, y + size * 7 / 10},
+					{x + size * 8 / 10, y + size * 3 / 10}};
+				Polyline(dc, check, 3);
+				SelectObject(dc, old);
+				DeleteObject(pen);
+			}
+			label.left = box.right + MulDiv(6, dpi, 96);
+			format |= DT_LEFT;
+		} else {
+			const int inset = MulDiv(2, dpi, 96);
+			InflateRect(&r, -inset, -inset);
+			fill(r, disabled ? m_PanelBack : Shift(m_PanelBack, sign * (pressed ? 30 : 15)));
+			frame(r, border);
+			label = r;
+			format |= DT_CENTER;
+		}
+		auto font = SelectObject(dc, m_PanelFont);
+		SetBkMode(dc, TRANSPARENT);
+		SetTextColor(dc, text);
+		const auto caption = GetLabel(item.hwndItem);
+		DrawTextW(dc, caption.c_str(), -1, &label, format);
+		RECT focus = r;
+		if (item.CtlID == Overlay) { // Just around the label, like a standard check box.
+			RECT extent{};
+			DrawTextW(dc, caption.c_str(), -1, &extent, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+			const int pad = MulDiv(2, dpi, 96), height = extent.bottom - extent.top;
+			focus = {label.left - pad, (label.top + label.bottom - height) / 2 - pad,
+				label.left + extent.right + pad, (label.top + label.bottom + height) / 2 + pad};
+		} else {
+			InflateRect(&focus, -MulDiv(3, dpi, 96), -MulDiv(3, dpi, 96));
+		}
+		SelectObject(dc, font);
+		if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
+			SetTextColor(dc, m_PanelText);
+			DrawFocusRect(dc, &focus);
+		}
+	}
+
+	static std::wstring GetLabel(HWND hwnd)
+	{
+		std::wstring label(GetWindowTextLengthW(hwnd) + 1, L'\0');
+		label.resize(GetWindowTextW(hwnd, label.data(), static_cast<int>(label.size())));
+		return label;
 	}
 
 	void RefreshPanel()
@@ -447,16 +562,36 @@ private:
 						self->RefreshPanel();
 					break;
 				case Overlay:
-					self->m_Show = IsDlgButtonChecked(hwnd, Overlay) == BST_CHECKED;
+					// An owner-drawn button reports a quick second click as a double click.
+					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED) {
+						self->m_Show = !self->m_Show;
+						InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, FALSE);
+					}
 					break;
 				case Save:
-					SaveTranscript(hwnd, self->m_Text);
+					if (HIWORD(wp) == BN_CLICKED)
+						SaveTranscript(hwnd, self->m_Text);
 					break;
 				case Clear:
-					self->m_Client.Reset();
+					if (HIWORD(wp) == BN_CLICKED)
+						self->m_Client.Reset();
 					break;
 				}
 				return 0;
+			case WM_ERASEBKGND: {
+				RECT r;
+				GetClientRect(hwnd, &r);
+				FillRect(reinterpret_cast<HDC>(wp), &r, self->m_PanelBrush);
+				return 1;
+			}
+			case WM_CTLCOLORSTATIC: // The read-only history edit sends this too.
+			case WM_CTLCOLOREDIT:
+				SetTextColor(reinterpret_cast<HDC>(wp), self->m_PanelText);
+				SetBkColor(reinterpret_cast<HDC>(wp), self->m_PanelBack);
+				return reinterpret_cast<LRESULT>(self->m_PanelBrush);
+			case WM_DRAWITEM:
+				self->DrawButton(*reinterpret_cast<DRAWITEMSTRUCT *>(lp));
+				return TRUE;
 			case WM_NCDESTROY:
 				DeleteObject(self->m_PanelFont);
 				self->m_PanelFont = nullptr;
