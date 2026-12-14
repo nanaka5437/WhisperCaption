@@ -325,10 +325,12 @@ static int SettingsTest()
 	// 3. Clearing the threads removes the key, so that the default applies.
 	Script = [](HWND dialog) {
 		SetDlgItemTextW(dialog, IDC_THREADS, L"");
+		SetDlgItemTextW(dialog, IDC_SERVER_ARGS, L"");
 		Press(dialog, IDOK);
 	};
 	CHECK(settings() == TRUE);
 	CHECK(IniValue(ini, L"Threads") == L"<none>");
+	CHECK(IniValue(ini, L"TranslationServerArgs").empty());
 
 	// 4. A failed save is reported in the plugin's own message box.
 	CHECK(SetFileAttributesW(ini, FILE_ATTRIBUTE_READONLY));
