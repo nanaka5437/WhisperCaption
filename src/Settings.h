@@ -34,6 +34,15 @@ constexpr Range ThreadsRange{1, 64}, StepRange{500, 10000}, LengthRange{2000, 30
 void CreateDefaultIni(const std::wstring &path);
 bool IsRelativePath(const std::wstring &path);
 
+// A message box (IDD_MESSAGE), shown with TVTest's MsgShowDialog() so that it
+// follows TVTest's dark mode, unlike MessageBox(). A question has はい/いいえ
+// and returns IDOK for はい; otherwise there is one OK button.
+struct MessageDialog {
+	std::wstring Text;
+	bool Question = false;
+	static INT_PTR CALLBACK Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp, void *self);
+};
+
 // The settings dialog (IDD_SETTINGS), shown with TVTest's MsgShowDialog().
 // Edits Settings, which is valid when the dialog returns IDOK.
 struct SettingsDialog {

@@ -289,6 +289,41 @@ bool IsRelativePath(const std::wstring &path)
 	return !(path.size() >= 2 && (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\')));
 }
 
+INT_PTR CALLBACK MessageDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, void *context)
+{
+	auto &self = *static_cast<MessageDialog *>(context);
+	switch (msg) {
+	case WM_INITDIALOG: {
+		MessageBeep(self.Question ? MB_ICONQUESTION : MB_ICONWARNING);
+		const auto icon = static_cast<HICON>(LoadImageW(nullptr, self.Question ? IDI_QUESTION : IDI_WARNING,
+			IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED));
+		SendDlgItemMessageW(dialog, IDC_MESSAGE_ICON, STM_SETICON, reinterpret_cast<WPARAM>(icon), 0);
+		SetDlgItemTextW(dialog, IDC_MESSAGE_TEXT, self.Text.c_str());
+		if (self.Question) {
+			SetDlgItemTextW(dialog, IDOK, L"はい(&Y)");
+			SetDlgItemTextW(dialog, IDCANCEL, L"いいえ(&N)");
+		} else {
+			// One OK button in the place of the second one. Esc still closes.
+			RECT rc;
+			GetWindowRect(GetDlgItem(dialog, IDCANCEL), &rc);
+			MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT *>(&rc), 2);
+			SetWindowPos(GetDlgItem(dialog, IDOK), nullptr, rc.left, rc.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+			ShowWindow(GetDlgItem(dialog, IDCANCEL), SW_HIDE);
+		}
+		return TRUE;
+	}
+	case WM_COMMAND:
+		switch (LOWORD(wp)) {
+		case IDOK:
+		case IDCANCEL:
+			EndDialog(dialog, LOWORD(wp));
+			return TRUE;
+		}
+		break;
+	}
+	return FALSE;
+}
+
 INT_PTR CALLBACK SettingsDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, void *context)
 {
 	auto &self = *static_cast<SettingsDialog *>(context);

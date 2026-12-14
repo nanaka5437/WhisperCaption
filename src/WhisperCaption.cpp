@@ -188,17 +188,30 @@ private:
 		if (m_pApp->ShowDialog(&info) != IDOK)
 			return false;
 		if (!m_Ini.empty() && !dialog.Settings.Save(m_Ini))
-			MessageBoxW(info.hwndOwner, (L"設定を保存できませんでした。\n" + m_Ini).c_str(),
-				L"WhisperCaption", MB_ICONWARNING);
+			ShowMessage(info.hwndOwner, L"設定を保存できませんでした。\n" + m_Ini, false);
 		const bool restart = m_Enabled && !dialog.Settings.SameRecognition(m_Stored);
 		m_Stored = dialog.Settings;
 		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
-		if (restart && (m_Text.Cues.empty() || MessageBoxW(info.hwndOwner,
+		if (restart && (m_Text.Cues.empty() || ShowMessage(info.hwndOwner,
 				L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
-				L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。",
-				L"WhisperCaption", MB_YESNO | MB_ICONQUESTION) == IDYES))
+				L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。", true)))
 			Restart();
 		return true;
+	}
+
+	// A message box in TVTest's dialog style (dark mode included). Returns
+	// true for はい, or for OK when it is not a question.
+	bool ShowMessage(HWND owner, const std::wstring &text, bool question)
+	{
+		MessageDialog dialog{text, question};
+		TVTest::ShowDialogInfo info{};
+		info.Size = sizeof(info);
+		info.hinst = g_hinstDLL;
+		info.pszTemplate = MAKEINTRESOURCEW(IDD_MESSAGE);
+		info.pMessageFunc = MessageDialog::Proc;
+		info.pClientData = &dialog;
+		info.hwndOwner = owner;
+		return m_pApp->ShowDialog(&info) == IDOK;
 	}
 
 	void Restart()

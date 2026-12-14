@@ -5,6 +5,7 @@
 #endif
 
 #define IDD_SETTINGS          100
+#define IDD_MESSAGE           101
 
 #define IDC_MODEL             1001
 #define IDC_MODEL_BROWSE      1002
@@ -18,3 +19,5 @@
 #define IDC_SILENCE           1010
 #define IDC_OVERLAY           1011
 #define IDC_DEFAULTS          1012
+#define IDC_MESSAGE_ICON      1020
+#define IDC_MESSAGE_TEXT      1021

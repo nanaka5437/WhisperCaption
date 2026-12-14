@@ -44,3 +44,16 @@ BEGIN
     DEFPUSHBUTTON   "OK", IDOK, 169, 236, 50, 14
     PUSHBUTTON      "キャンセル", IDCANCEL, 223, 236, 50, 14
 END
+
+// A message box shown with MsgShowDialog(), so that it follows TVTest's dark mode.
+// Room for five lines of text; MessageDialog sets the text and the buttons.
+IDD_MESSAGE DIALOGEX 0, 0, 262, 78
+STYLE DS_MODALFRAME | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "WhisperCaption"
+FONT 9, "MS Shell Dlg", 0, 0, 0x1
+BEGIN
+    ICON            "", IDC_MESSAGE_ICON, 10, 10, 21, 20
+    LTEXT           "", IDC_MESSAGE_TEXT, 40, 10, 214, 42, SS_NOPREFIX | SS_EDITCONTROL
+    DEFPUSHBUTTON   "OK", IDOK, 150, 57, 50, 14
+    PUSHBUTTON      "キャンセル", IDCANCEL, 204, 57, 50, 14
+END

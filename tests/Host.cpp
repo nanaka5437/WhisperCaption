@@ -259,6 +259,25 @@ static int SettingsTest()
 	CHECK(settings() == TRUE);
 	CHECK(IniValue(ini, L"Threads") == L"<none>");
 
+	// 4. A failed save is reported in the plugin's own message box.
+	CHECK(SetFileAttributesW(ini, FILE_ATTRIBUTE_READONLY));
+	static bool reported;
+	reported = false;
+	Script = [](HWND dialog) {
+		SetDlgItemTextW(dialog, IDC_STEP, L"2000");
+		Script = [](HWND message) {
+			CHECK(Dialog->pszTemplate == MAKEINTRESOURCEW(IDD_MESSAGE));
+			CHECK(Item(message, IDC_MESSAGE_TEXT).find(L"保存できませんでした") != std::wstring::npos);
+			CHECK((GetWindowLongW(GetDlgItem(message, IDOK), GWL_STYLE) & WS_VISIBLE) && !(GetWindowLongW(GetDlgItem(message, IDCANCEL), GWL_STYLE) & WS_VISIBLE));
+			reported = true;
+			Press(message, IDOK);
+		};
+		Press(dialog, IDOK);
+	};
+	CHECK(settings() == TRUE);
+	CHECK(reported);
+	CHECK(SetFileAttributesW(ini, FILE_ATTRIBUTE_NORMAL));
+
 	CHECK(finish());
 	DestroyWindow(param.hwndApp);
 	FreeLibrary(dll);
@@ -433,6 +452,38 @@ int main(int argc, char **argv)
 	Print("resumed at", added.substr(0, 11));
 	CHECK(added.rfind(L"0:00:", 0) == 0 && _wtoi(added.c_str() + 5) >= 10);
 	fprintf(stderr, "resume ok\n");
+
+	// Changing a recognition setting while there is history asks before
+	// restarting: いいえ keeps the history, はい restarts with none.
+	static bool asked;
+	auto change = [&](int answer) {
+		static int Answer;
+		Answer = answer;
+		asked = false;
+		Script = [](HWND dialog) {
+			wchar_t step[16];
+			swprintf_s(step, L"%d", GetDlgItemInt(dialog, IDC_STEP, nullptr, FALSE) + 100);
+			SetDlgItemTextW(dialog, IDC_STEP, step);
+			Script = [](HWND message) {
+				CHECK(Dialog->pszTemplate == MAKEINTRESOURCEW(IDD_MESSAGE));
+				CHECK(Item(message, IDOK) == L"はい(&Y)" && Item(message, IDCANCEL) == L"いいえ(&N)");
+				asked = true;
+				Press(message, Answer);
+			};
+			Press(dialog, IDOK);
+		};
+		CHECK(Event(EVENT_PLUGINSETTINGS, reinterpret_cast<LPARAM>(param.hwndApp), 0, EventData) == TRUE);
+		CHECK(asked);
+		Pump(200);
+	};
+	change(IDCANCEL);
+	CHECK(Text(panel.hwndItem, 102) == after && isRecognizing());
+	change(IDOK);
+	CHECK(Text(panel.hwndItem, 102).empty());
+	for (int i = 0; i < 600 && !isRecognizing(); ++i)
+		Pump(100);
+	CHECK(isRecognizing());
+	fprintf(stderr, "settings restart ok\n");
 
 	CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
 	CHECK(PanelShown == 0);
