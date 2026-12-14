@@ -1,0 +1,20 @@
+#pragma once
+
+#ifndef IDC_STATIC
+#define IDC_STATIC            (-1)
+#endif
+
+#define IDD_SETTINGS          100
+
+#define IDC_MODEL             1001
+#define IDC_MODEL_BROWSE      1002
+#define IDC_DIRECTORY         1003
+#define IDC_DIRECTORY_BROWSE  1004
+#define IDC_LANGUAGE          1005
+#define IDC_THREADS           1006
+#define IDC_GPU               1007
+#define IDC_STEP              1008
+#define IDC_LENGTH            1009
+#define IDC_SILENCE           1010
+#define IDC_OVERLAY           1011
+#define IDC_DEFAULTS          1012

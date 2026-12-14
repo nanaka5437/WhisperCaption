@@ -73,7 +73,11 @@ TVTest のプラグインメニューで WhisperCaption を有効にし、パネ
 
 ## 設定
 
-TVTest がプラグインを読み込んだとき、プラグインと同じ場所（`Plugins\WhisperCaption.ini`）に ini がなければ、下記の既定値とコメントを書いたファイルを作成します。既存の ini は変更しません。編集したら TVTest を再起動してください。キーはすべて省略でき、省略したキーには既定値が使われます。
+TVTest の設定の「プラグイン」で WhisperCaption を選び、「設定...」を押すと設定ダイアログが開きます。モデル（フォルダー内の `.bin` を一覧表示）、言語、スレッド数、GPU の使用、推論の間隔、確定する長さ、無音とみなす音量、起動時の字幕表示を変更でき、OK で ini に保存されます。範囲外の値は保存されず、入力欄に理由が表示されます。
+
+認識中に認識の設定を変えると、すぐに認識をやり直して反映します（履歴がある場合は確認します）。フォルダーを変えた場合、モデルは新しいフォルダーから読み込みますが、whisper.dll などの DLL は TVTest を再起動するまで読み込み済みのものを使います。
+
+設定は、プラグインと同じ場所の `Plugins\WhisperCaption.ini` に保存されます。TVTest がプラグインを読み込んだとき ini がなければ、下記の既定値とコメントを書いたファイルを作成します。既存の ini は変更しません。ini を直接編集した場合は TVTest を再起動してください。キーはすべて省略でき、省略したキーには既定値が使われます。
 
 ini は UTF-16（BOM 付き）で作成されるので、日本語を含むパスも書けます。自分で作成する場合も UTF-16 で保存してください（BOM のないファイルは Shift_JIS として読まれます）。Plugins フォルダーに書き込めない場合は作成されず、既定値で動作します。
 
@@ -124,7 +128,10 @@ CUDA 版では、CUDA ランタイムを隠して CPU で動くことを確か�
 
 チューナーは使いません。モデルを指定して構成すると ctest で実行できます。
 
-モデルを指定しなくても、ini の自動作成のテスト（`creates_default_ini`）は実行されます。ini がなければ既定値で作成されることと、既存の ini を変更しないことを確かめます。
+モデルを指定しなくても、次のテストは実行されます。
+
+- `creates_default_ini`: ini がなければ既定値で作成されることと、既存の ini を変更しないこと
+- `settings_dialog`: 設定ダイアログに既定値とモデルの一覧が表示されること、範囲外の値を拒否すること、ini に保存されること、キャンセルと「既定値に戻す」の動作
 
 ```bat
 cmake -B build -DWHISPERCAPTION_TEST_MODEL=D:\models\ggml-tiny.bin
@@ -138,7 +145,7 @@ ctest --test-dir build --output-on-failure
 
 | パス | 内容 |
 |---|---|
-| `src\` | プラグイン本体（`WhisperCaption.cpp`）と認識処理（`Recognizer.cpp/.h`） |
+| `src\` | プラグイン本体（`WhisperCaption.cpp`）、認識処理（`Recognizer.cpp/.h`）、設定と設定ダイアログ（`Settings.cpp/.h`、`WhisperCaption.rc`） |
 | `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanamitm/TVTest](https://github.com/nanamitm/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
 | `third_party\whisper.cpp` | whisper.cpp（git submodule、MIT ライセンス） |
 | `tests\` | 結合テスト用ホストと ctest 用スクリプト |

@@ -34,8 +34,12 @@ add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
 # The plugin itself
 add_library(WhisperCaption SHARED
     src/WhisperCaption.cpp
+    src/WhisperCaption.rc
     src/Recognizer.cpp
     src/Recognizer.h
+    src/Settings.cpp
+    src/Settings.h
+    src/resource.h
 )
 set_target_properties(WhisperCaption PROPERTIES
     PREFIX ""
@@ -73,7 +77,7 @@ add_custom_command(TARGET WhisperCaption POST_BUILD
 # plugin's audio callback and checks the transcript.
 if(WHISPERCAPTION_BUILD_TESTS)
     add_executable(WhisperCaptionTestHost tests/Host.cpp)
-    target_include_directories(WhisperCaptionTestHost PRIVATE sdk)
+    target_include_directories(WhisperCaptionTestHost PRIVATE sdk src)
     target_compile_definitions(WhisperCaptionTestHost PRIVATE UNICODE _UNICODE)
     target_compile_options(WhisperCaptionTestHost PRIVATE /utf-8)
     target_link_libraries(WhisperCaptionTestHost PRIVATE user32)
@@ -87,6 +91,15 @@ if(WHISPERCAPTION_BUILD_TESTS)
             -DPLUGINS_DIR=${WHISPERCAPTION_PLUGINS_DIR}
             -DWORK_DIR=${CMAKE_BINARY_DIR}/test-ini
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/ini.cmake
+    )
+
+    # Drives the settings dialog and checks what it saves. No model needed.
+    add_test(NAME settings_dialog
+        COMMAND ${CMAKE_COMMAND}
+            -DHOST=$<TARGET_FILE:WhisperCaptionTestHost>
+            -DPLUGINS_DIR=${WHISPERCAPTION_PLUGINS_DIR}
+            -DWORK_DIR=${CMAKE_BINARY_DIR}/test-settings
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/settings.cmake
     )
 
     if(WHISPERCAPTION_TEST_MODEL)

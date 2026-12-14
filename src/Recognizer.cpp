@@ -168,9 +168,10 @@ struct AbortState {
 
 void Recognizer::Start(const RecognizerSettings &settings)
 {
-	m_Stop = false;
 	{
+		// Under the lock: the settings dialog restarts while audio arrives.
 		std::lock_guard lock(m_Mutex);
+		m_Stop = false;
 		m_Result = {};
 		m_Result.Status = L"準備中";
 		m_Paused = false;

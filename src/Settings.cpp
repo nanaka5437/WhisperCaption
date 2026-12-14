@@ -1,0 +1,337 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shobjidl.h>
+#include <algorithm>
+#include <thread>
+#include "Settings.h"
+#include "resource.h"
+
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "comdlg32.lib")
+
+namespace {
+constexpr wchar_t Section[] = L"Settings";
+
+int Clamp(int value, Range range)
+{
+	return std::clamp(value, range.Min, range.Max);
+}
+
+std::wstring GetText(HWND dialog, int id)
+{
+	HWND control = GetDlgItem(dialog, id);
+	std::wstring text(GetWindowTextLengthW(control) + 1, L'\0');
+	text.resize(GetWindowTextW(control, &text[0], static_cast<int>(text.size())));
+	const auto first = text.find_first_not_of(L" \t");
+	const auto last = text.find_last_not_of(L" \t");
+	return first == std::wstring::npos ? std::wstring() : text.substr(first, last - first + 1);
+}
+
+// Shows why a value is refused, without a modal message box.
+void Refuse(HWND dialog, int id, const wchar_t *message)
+{
+	HWND control = GetDlgItem(dialog, id);
+	HWND edit = control;
+	wchar_t name[16];
+	if (GetClassNameW(control, name, 16) && !_wcsicmp(name, L"ComboBox"))
+		edit = FindWindowExW(control, nullptr, L"Edit", nullptr); // The combo box's own edit
+	SetFocus(edit ? edit : control);
+	if (edit) {
+		SendMessageW(edit, EM_SETSEL, 0, -1);
+		EDITBALLOONTIP tip{sizeof(tip), L"WhisperCaption", message, TTI_WARNING};
+		SendMessageW(edit, EM_SHOWBALLOONTIP, 0, reinterpret_cast<LPARAM>(&tip));
+	}
+}
+
+// Reads a whole number in the range, or fails. Empty is allowed when empty
+// is given, and then returns that value.
+bool ReadNumber(HWND dialog, int id, Range range, int &value, const int *empty = nullptr)
+{
+	const auto text = GetText(dialog, id);
+	if (text.empty() && empty) {
+		value = *empty;
+		return true;
+	}
+	if (!text.empty() && text.size() <= 6 && std::all_of(text.begin(), text.end(), iswdigit)) {
+		value = _wtoi(text.c_str());
+		if (value >= range.Min && value <= range.Max)
+			return true;
+	}
+	wchar_t message[64];
+	swprintf_s(message, L"%d～%d の数値を入力してください。", range.Min, range.Max);
+	Refuse(dialog, id, message);
+	return false;
+}
+
+std::wstring ModelDirectory(HWND dialog, const SettingsDialog &self)
+{
+	const auto directory = GetText(dialog, IDC_DIRECTORY);
+	return directory.empty() ? self.DefaultDirectory : directory;
+}
+
+// Lists the *.bin files of the folder, keeping the text being edited.
+void ListModels(HWND dialog, const SettingsDialog &self)
+{
+	HWND combo = GetDlgItem(dialog, IDC_MODEL);
+	const auto text = GetText(dialog, IDC_MODEL);
+	SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+	WIN32_FIND_DATAW found;
+	HANDLE find = FindFirstFileW((ModelDirectory(dialog, self) + L"\\*.bin").c_str(), &found);
+	if (find != INVALID_HANDLE_VALUE) {
+		do {
+			if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(found.cFileName));
+		} while (FindNextFileW(find, &found));
+		FindClose(find);
+	}
+	SetWindowTextW(combo, text.c_str());
+}
+
+void Show(HWND dialog, const SettingsDialog &self, const PluginSettings &s)
+{
+	SetDlgItemTextW(dialog, IDC_DIRECTORY, s.Directory.c_str());
+	SetDlgItemTextW(dialog, IDC_MODEL, s.Model.c_str());
+	ListModels(dialog, self);
+	SetDlgItemTextW(dialog, IDC_LANGUAGE, s.Language.c_str());
+	SetDlgItemTextW(dialog, IDC_THREADS, s.Threads ? std::to_wstring(s.Threads).c_str() : L"");
+	CheckDlgButton(dialog, IDC_GPU, s.Gpu ? BST_CHECKED : BST_UNCHECKED);
+	SetDlgItemInt(dialog, IDC_STEP, s.StepMs, FALSE);
+	SetDlgItemInt(dialog, IDC_LENGTH, s.LengthMs, FALSE);
+	SetDlgItemInt(dialog, IDC_SILENCE, s.SilenceLevel, FALSE);
+	CheckDlgButton(dialog, IDC_OVERLAY, s.Overlay ? BST_CHECKED : BST_UNCHECKED);
+}
+
+// Reads the controls into s. Shows what is wrong and fails on an invalid value.
+bool Read(HWND dialog, PluginSettings &s)
+{
+	s.Model = GetText(dialog, IDC_MODEL);
+	if (s.Model.empty()) {
+		Refuse(dialog, IDC_MODEL, L"モデルのファイル名を入力してください。");
+		return false;
+	}
+	s.Directory = GetText(dialog, IDC_DIRECTORY);
+	s.Language = GetText(dialog, IDC_LANGUAGE);
+	if (s.Language.empty() || !std::all_of(s.Language.begin(), s.Language.end(),
+			[](wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'); })) {
+		Refuse(dialog, IDC_LANGUAGE, L"ja、en、auto などの言語コードを入力してください。");
+		return false;
+	}
+	const int automatic = 0;
+	if (!ReadNumber(dialog, IDC_THREADS, ThreadsRange, s.Threads, &automatic)
+			|| !ReadNumber(dialog, IDC_STEP, StepRange, s.StepMs)
+			|| !ReadNumber(dialog, IDC_LENGTH, LengthRange, s.LengthMs)
+			|| !ReadNumber(dialog, IDC_SILENCE, SilenceRange, s.SilenceLevel))
+		return false;
+	s.Gpu = IsDlgButtonChecked(dialog, IDC_GPU) == BST_CHECKED;
+	s.Overlay = IsDlgButtonChecked(dialog, IDC_OVERLAY) == BST_CHECKED;
+	return true;
+}
+
+void BrowseModel(HWND dialog, const SettingsDialog &self)
+{
+	const auto directory = ModelDirectory(dialog, self);
+	wchar_t file[MAX_PATH] = L"";
+	OPENFILENAMEW open{sizeof(open)};
+	open.hwndOwner = dialog;
+	open.lpstrFile = file;
+	open.nMaxFile = MAX_PATH;
+	open.lpstrFilter = L"whisper のモデル (*.bin)\0*.bin\0すべてのファイル\0*.*\0";
+	open.lpstrInitialDir = directory.c_str();
+	open.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+	if (!GetOpenFileNameW(&open))
+		return;
+	// A file in the folder is stored by its name, so that the folder can move.
+	std::wstring path(file);
+	const auto prefix = directory + L"\\";
+	if (path.size() > prefix.size() && !_wcsnicmp(path.c_str(), prefix.c_str(), prefix.size())
+			&& path.find(L'\\', prefix.size()) == std::wstring::npos)
+		path.erase(0, prefix.size());
+	SetDlgItemTextW(dialog, IDC_MODEL, path.c_str());
+}
+
+void BrowseDirectory(HWND dialog, const SettingsDialog &self)
+{
+	IFileOpenDialog *picker = nullptr;
+	if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker))))
+		return;
+	DWORD options = 0;
+	picker->GetOptions(&options);
+	picker->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+	IShellItem *start = nullptr;
+	if (SUCCEEDED(SHCreateItemFromParsingName(ModelDirectory(dialog, self).c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+		picker->SetFolder(start);
+		start->Release();
+	}
+	IShellItem *item = nullptr;
+	if (SUCCEEDED(picker->Show(dialog)) && SUCCEEDED(picker->GetResult(&item))) {
+		PWSTR path = nullptr;
+		if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+			// The default folder is stored as empty, so that it follows the plugin.
+			SetDlgItemTextW(dialog, IDC_DIRECTORY, _wcsicmp(path, self.DefaultDirectory.c_str()) ? path : L"");
+			CoTaskMemFree(path);
+			ListModels(dialog, self);
+		}
+		item->Release();
+	}
+	picker->Release();
+}
+}
+
+void PluginSettings::Load(const std::wstring &ini)
+{
+	auto text = [&](const wchar_t *key, const std::wstring &fallback) {
+		wchar_t value[MAX_PATH]{};
+		GetPrivateProfileStringW(Section, key, fallback.c_str(), value, MAX_PATH, ini.c_str());
+		return std::wstring(value);
+	};
+	auto number = [&](const wchar_t *key, int fallback) {
+		return static_cast<int>(GetPrivateProfileIntW(Section, key, fallback, ini.c_str()));
+	};
+	const PluginSettings defaults;
+	Model = text(L"Model", defaults.Model);
+	Directory = text(L"Directory", L"");
+	Language = text(L"Language", defaults.Language);
+	Threads = number(L"Threads", 0);
+	if (Threads)
+		Threads = Clamp(Threads, ThreadsRange);
+	Gpu = number(L"Gpu", 1) != 0;
+	StepMs = Clamp(number(L"StepMs", defaults.StepMs), StepRange);
+	LengthMs = Clamp(number(L"LengthMs", defaults.LengthMs), LengthRange);
+	SilenceLevel = Clamp(number(L"SilenceLevel", defaults.SilenceLevel), SilenceRange);
+	Overlay = number(L"Overlay", 1) != 0;
+}
+
+bool PluginSettings::Save(const std::wstring &ini) const
+{
+	CreateDefaultIni(ini); // Keeps the file UTF-16, so that non-ASCII paths survive.
+	auto write = [&](const wchar_t *key, const std::wstring &value) {
+		// Empty deletes the key, so that the default applies.
+		return WritePrivateProfileStringW(Section, key, value.empty() ? nullptr : value.c_str(), ini.c_str()) != FALSE;
+	};
+	bool ok = write(L"Model", Model);
+	ok &= write(L"Directory", Directory);
+	ok &= write(L"Language", Language);
+	ok &= write(L"Threads", Threads ? std::to_wstring(Threads) : L"");
+	ok &= write(L"Gpu", Gpu ? L"1" : L"0");
+	ok &= write(L"StepMs", std::to_wstring(StepMs));
+	ok &= write(L"LengthMs", std::to_wstring(LengthMs));
+	ok &= write(L"SilenceLevel", std::to_wstring(SilenceLevel));
+	ok &= write(L"Overlay", Overlay ? L"1" : L"0");
+	return ok;
+}
+
+RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory) const
+{
+	RecognizerSettings s;
+	s.Directory = Directory.empty() ? defaultDirectory : Directory;
+	s.Model = IsRelativePath(Model) ? s.Directory + L"\\" + Model : Model;
+	for (wchar_t c : Language) { // Language codes are ASCII ("ja", "en", "auto").
+		if (c < 0x80)
+			s.Language += static_cast<char>(c);
+	}
+	const int cores = static_cast<int>(std::thread::hardware_concurrency());
+	s.Threads = Threads ? Threads : std::clamp(cores / 2, 1, 8);
+	s.Gpu = Gpu;
+	s.StepMs = StepMs;
+	s.LengthMs = LengthMs;
+	s.SilenceLevel = SilenceLevel / 10000.0f;
+	return s;
+}
+
+bool PluginSettings::SameRecognition(const PluginSettings &other) const
+{
+	return Model == other.Model && Directory == other.Directory && Language == other.Language
+		&& Threads == other.Threads && Gpu == other.Gpu && StepMs == other.StepMs
+		&& LengthMs == other.LengthMs && SilenceLevel == other.SilenceLevel;
+}
+
+void CreateDefaultIni(const std::wstring &path)
+{
+	// Keep the values in sync with PluginSettings.
+	static const wchar_t content[] =
+		L"\uFEFF[Settings]\r\n"
+		L"; モデルのファイル名。相対パスは Directory からの位置\r\n"
+		L"Model=ggml-large-v3-turbo-q5_0.bin\r\n"
+		L"; whisper.dll とモデルのあるフォルダー。既定はプラグインと同じ場所の WhisperCaption\r\n"
+		L";Directory=D:\\whisper\r\n"
+		L"; 認識する言語。auto で自動判定\r\n"
+		L"Language=ja\r\n"
+		L"; 推論スレッド数。既定は論理コア数の半分（最大 8）\r\n"
+		L";Threads=4\r\n"
+		L"; GPU を使うか（GPU 対応でビルドした DLL のみ有効）\r\n"
+		L"Gpu=1\r\n"
+		L"; 推論の間隔 (ms)。短いほど途中結果が速く出ますが負荷が上がります\r\n"
+		L"StepMs=1500\r\n"
+		L"; 発話の区切りがなくても確定する長さ (ms)\r\n"
+		L"LengthMs=10000\r\n"
+		L"; 無音とみなす音量 (RMS × 10000)。BGM で誤認識が多いときは上げます\r\n"
+		L"SilenceLevel=100\r\n"
+		L"; 字幕の初期状態 (1: 表示 / 0: 非表示)\r\n"
+		L"Overlay=1\r\n";
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+		CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE)
+		return;
+	DWORD written;
+	const bool ok = WriteFile(file, content, sizeof(content) - sizeof(wchar_t), &written, nullptr)
+		&& written == sizeof(content) - sizeof(wchar_t);
+	CloseHandle(file);
+	if (!ok)
+		DeleteFileW(path.c_str()); // Do not leave a truncated file behind.
+}
+
+bool IsRelativePath(const std::wstring &path)
+{
+	return !(path.size() >= 2 && (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\')));
+}
+
+INT_PTR CALLBACK SettingsDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, void *context)
+{
+	auto &self = *static_cast<SettingsDialog *>(context);
+	switch (msg) {
+	case WM_INITDIALOG: {
+		for (auto language : {L"ja", L"en", L"auto", L"zh", L"ko"})
+			SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language));
+		const auto hint = L"既定: " + self.DefaultDirectory;
+		SendDlgItemMessageW(dialog, IDC_DIRECTORY, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hint.c_str()));
+		SendDlgItemMessageW(dialog, IDC_THREADS, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"自動"));
+		for (int id : {IDC_THREADS, IDC_STEP, IDC_LENGTH, IDC_SILENCE})
+			SendDlgItemMessageW(dialog, id, EM_SETLIMITTEXT, 5, 0);
+		Show(dialog, self, self.Settings);
+		return TRUE;
+	}
+	case WM_COMMAND:
+		switch (LOWORD(wp)) {
+		case IDC_MODEL_BROWSE:
+			BrowseModel(dialog, self);
+			return TRUE;
+		case IDC_DIRECTORY_BROWSE:
+			BrowseDirectory(dialog, self);
+			return TRUE;
+		case IDC_DIRECTORY:
+			if (HIWORD(wp) == EN_KILLFOCUS)
+				ListModels(dialog, self);
+			return TRUE;
+		case IDC_DEFAULTS:
+			Show(dialog, self, PluginSettings{});
+			return TRUE;
+		case IDOK: {
+			PluginSettings settings;
+			if (Read(dialog, settings)) {
+				self.Settings = settings;
+				EndDialog(dialog, IDOK);
+			}
+			return TRUE;
+		}
+		case IDCANCEL:
+			EndDialog(dialog, IDCANCEL);
+			return TRUE;
+		}
+		break;
+	}
+	return FALSE;
+}

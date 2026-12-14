@@ -1,0 +1,46 @@
+// UTF-8
+#pragma code_page(65001)
+#include <windows.h>
+#include "resource.h"
+
+LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
+
+IDD_SETTINGS DIALOGEX 0, 0, 280, 257
+STYLE DS_MODALFRAME | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "WhisperCaption の設定"
+FONT 9, "MS Shell Dlg", 0, 0, 0x1
+BEGIN
+    GROUPBOX        "モデル", IDC_STATIC, 7, 7, 266, 113
+    LTEXT           "モデル:", IDC_STATIC, 14, 22, 50, 8
+    COMBOBOX        IDC_MODEL, 66, 20, 150, 120, CBS_DROPDOWN | CBS_AUTOHSCROLL | CBS_SORT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "参照...", IDC_MODEL_BROWSE, 220, 19, 46, 14
+    LTEXT           "フォルダー:", IDC_STATIC, 14, 40, 50, 8
+    EDITTEXT        IDC_DIRECTORY, 66, 38, 150, 14, ES_AUTOHSCROLL
+    PUSHBUTTON      "参照...", IDC_DIRECTORY_BROWSE, 220, 37, 46, 14
+    LTEXT           "DLL の読み込み元は TVTest の再起動後に変わります。", IDC_STATIC, 66, 55, 200, 8
+    LTEXT           "言語:", IDC_STATIC, 14, 70, 50, 8
+    COMBOBOX        IDC_LANGUAGE, 66, 68, 60, 100, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "ja、en、auto（自動判定）など", IDC_STATIC, 130, 70, 136, 8
+    LTEXT           "スレッド数:", IDC_STATIC, 14, 88, 50, 8
+    EDITTEXT        IDC_THREADS, 66, 86, 40, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "空欄で自動（1～64）", IDC_STATIC, 110, 88, 150, 8
+    AUTOCHECKBOX    "GPU を使う（使えないときは CPU で認識します）", IDC_GPU, 14, 104, 250, 10, WS_TABSTOP
+
+    GROUPBOX        "認識", IDC_STATIC, 7, 126, 266, 68
+    LTEXT           "推論の間隔:", IDC_STATIC, 14, 141, 70, 8
+    EDITTEXT        IDC_STEP, 86, 139, 40, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "ミリ秒（500～10000）", IDC_STATIC, 130, 141, 136, 8
+    LTEXT           "確定する長さ:", IDC_STATIC, 14, 159, 70, 8
+    EDITTEXT        IDC_LENGTH, 86, 157, 40, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "ミリ秒（2000～30000）", IDC_STATIC, 130, 159, 136, 8
+    LTEXT           "無音とみなす音量:", IDC_STATIC, 14, 177, 70, 8
+    EDITTEXT        IDC_SILENCE, 86, 175, 40, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "0～10000（誤認識が多いときは上げる）", IDC_STATIC, 130, 177, 140, 8
+
+    GROUPBOX        "表示", IDC_STATIC, 7, 200, 266, 28
+    AUTOCHECKBOX    "TVTest の起動時に字幕を表示する", IDC_OVERLAY, 14, 213, 250, 10, WS_TABSTOP
+
+    PUSHBUTTON      "既定値に戻す", IDC_DEFAULTS, 7, 236, 60, 14
+    DEFPUSHBUTTON   "OK", IDOK, 169, 236, 50, 14
+    PUSHBUTTON      "キャンセル", IDCANCEL, 223, 236, 50, 14
+END

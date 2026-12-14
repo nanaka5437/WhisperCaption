@@ -1,18 +1,23 @@
 // Minimal TVTest host for the whisper.cpp integration test. No tuner required.
 // Usage: Host.exe <16 kHz mono 16-bit WAV> <expected word>
 //        Host.exe --init-only
+//        Host.exe --settings
 // Run in a folder containing WhisperCaption.tvtp, WhisperCaption.ini and the
 // WhisperCaption folder with whisper.dll, ggml*.dll and the model.
 // --init-only loads, initializes and finalizes the plugin without enabling
 // it, so it needs only WhisperCaption.tvtp (whisper.dll is delay-loaded).
+// --settings drives the settings dialog and checks the ini it saves. It needs
+// WhisperCaption.tvtp and a WhisperCaption folder with a.bin and b.bin.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commctrl.h>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
 #include <vector>
 #include "TVTestPlugin.h"
+#include "resource.h"
 
 using namespace TVTest;
 static EventCallbackFunc Event;
@@ -23,6 +28,11 @@ static int PanelShown = -1; // Last PANEL_ITEM_STATE_ENABLED set by the plugin, 
 static bool PauseCommandIconized = false;
 static int PauseCommandIconBits = 0;
 static int PauseCommandState = -1;
+
+// The settings dialog: the test script run once it is shown, by DialogScript().
+static const ShowDialogInfo *Dialog;
+static void (*Script)(HWND);
+constexpr UINT WM_SCRIPT = WM_APP + 100;
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAILED: %s (line %d)\n", #x, __LINE__); exit(1); } } while (0)
 
@@ -50,6 +60,19 @@ static LRESULT CALLBACK Callback(PluginParam *, MessageCode message, LPARAM fn, 
 	} else if (message == MESSAGE_SETAUDIOCALLBACK) {
 		Audio = reinterpret_cast<AudioCallbackFunc>(fn);
 		AudioData = reinterpret_cast<void *>(data);
+	} else if (message == MESSAGE_SHOWDIALOG) {
+		// Like TVTest: a modal dialog that forwards to the plugin's procedure.
+		Dialog = reinterpret_cast<const ShowDialogInfo *>(fn);
+		return DialogBoxParamW(Dialog->hinst, Dialog->pszTemplate, Dialog->hwndOwner,
+			[](HWND dialog, UINT msg, WPARAM wp, LPARAM lp) -> INT_PTR {
+				if (msg == WM_INITDIALOG)
+					PostMessageW(dialog, WM_SCRIPT, 0, 0);
+				if (msg == WM_SCRIPT) {
+					Script(dialog);
+					return TRUE;
+				}
+				return Dialog->pMessageFunc(dialog, msg, wp, lp, Dialog->pClientData);
+			}, 0);
 	}
 	return TRUE;
 }
@@ -138,8 +161,115 @@ static void HideCuda()
 	fprintf(stderr, "CUDA hidden (%zu CUDA_PATH variables)\n", names.size());
 }
 
+static std::wstring Item(HWND dialog, int id)
+{
+	wchar_t text[MAX_PATH]{};
+	GetDlgItemTextW(dialog, id, text, MAX_PATH);
+	return text;
+}
+
+static void Press(HWND dialog, int id)
+{
+	SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(dialog, id)));
+}
+
+static std::wstring IniValue(const wchar_t *ini, const wchar_t *key)
+{
+	wchar_t value[MAX_PATH]{};
+	GetPrivateProfileStringW(L"Settings", key, L"<none>", value, MAX_PATH, ini);
+	return value;
+}
+
+static int SettingsTest()
+{
+	wchar_t path[MAX_PATH], ini[MAX_PATH];
+	CHECK(GetFullPathNameW(L"WhisperCaption.tvtp", MAX_PATH, path, nullptr));
+	CHECK(GetFullPathNameW(L"WhisperCaption.ini", MAX_PATH, ini, nullptr));
+	HMODULE dll = LoadLibraryW(path);
+	CHECK(dll);
+	auto init = reinterpret_cast<BOOL (WINAPI *)(PluginParam *)>(GetProcAddress(dll, "TVTInitialize"));
+	auto finish = reinterpret_cast<BOOL (WINAPI *)()>(GetProcAddress(dll, "TVTFinalize"));
+	auto info = reinterpret_cast<BOOL (WINAPI *)(PluginInfo *)>(GetProcAddress(dll, "TVTGetPluginInfo"));
+	PluginInfo plugin{};
+	CHECK(info && info(&plugin) && (plugin.Flags & PLUGIN_FLAG_HASSETTINGS));
+	PluginParam param{};
+	param.Callback = Callback;
+	param.hwndApp = CreateWindowW(L"STATIC", nullptr, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+	CHECK(param.hwndApp && init && finish && init(&param));
+	auto settings = [&] { return Event(EVENT_PLUGINSETTINGS, reinterpret_cast<LPARAM>(param.hwndApp), 0, EventData); };
+
+	// 1. The defaults are shown, and the models of the folder are listed.
+	//    An invalid value keeps the dialog open; then the edits are saved.
+	static bool refused;
+	refused = false;
+	Script = [](HWND dialog) {
+		CHECK(Item(dialog, IDC_MODEL) == L"ggml-large-v3-turbo-q5_0.bin");
+		CHECK(Item(dialog, IDC_DIRECTORY).empty());
+		CHECK(Item(dialog, IDC_LANGUAGE) == L"ja");
+		CHECK(Item(dialog, IDC_THREADS).empty());
+		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_LENGTH) == L"10000" && Item(dialog, IDC_SILENCE) == L"100");
+		CHECK(IsDlgButtonChecked(dialog, IDC_GPU) && IsDlgButtonChecked(dialog, IDC_OVERLAY));
+		CHECK(SendDlgItemMessageW(dialog, IDC_MODEL, CB_GETCOUNT, 0, 0) == 2);
+		CHECK(SendDlgItemMessageW(dialog, IDC_MODEL, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"b.bin")) >= 0);
+		SetDlgItemTextW(dialog, IDC_STEP, L"100");
+		Press(dialog, IDOK);
+		// Still open: run the rest after the dialog has handled the refusal.
+		Script = [](HWND dialog) {
+			refused = true;
+			CHECK(GetFocus() == GetDlgItem(dialog, IDC_STEP));
+			SetDlgItemTextW(dialog, IDC_STEP, L"3000");
+			SetDlgItemTextW(dialog, IDC_MODEL, L"b.bin");
+			SetDlgItemTextW(dialog, IDC_LANGUAGE, L"en");
+			SetDlgItemTextW(dialog, IDC_THREADS, L"4");
+			CheckDlgButton(dialog, IDC_OVERLAY, BST_UNCHECKED);
+			Press(dialog, IDOK);
+		};
+		PostMessageW(dialog, WM_SCRIPT, 0, 0);
+	};
+	CHECK(settings() == TRUE);
+	CHECK(refused);
+	CHECK(IniValue(ini, L"StepMs") == L"3000");
+	CHECK(IniValue(ini, L"Model") == L"b.bin");
+	CHECK(IniValue(ini, L"Language") == L"en");
+	CHECK(IniValue(ini, L"Threads") == L"4");
+	CHECK(IniValue(ini, L"Overlay") == L"0");
+	CHECK(IniValue(ini, L"Gpu") == L"1");
+	CHECK(IniValue(ini, L"Directory") == L"<none>"); // The default folder is not written.
+	{
+		std::ifstream file(ini, std::ios::binary);
+		CHECK(file.get() == 0xFF && file.get() == 0xFE); // Still UTF-16
+	}
+
+	// 2. The saved values are shown. "Defaults" then Cancel changes nothing.
+	Script = [](HWND dialog) {
+		CHECK(Item(dialog, IDC_STEP) == L"3000" && Item(dialog, IDC_MODEL) == L"b.bin");
+		CHECK(Item(dialog, IDC_THREADS) == L"4" && !IsDlgButtonChecked(dialog, IDC_OVERLAY));
+		Press(dialog, IDC_DEFAULTS);
+		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_THREADS).empty());
+		Press(dialog, IDCANCEL);
+	};
+	CHECK(settings() == FALSE);
+	CHECK(IniValue(ini, L"StepMs") == L"3000");
+
+	// 3. Clearing the threads removes the key, so that the default applies.
+	Script = [](HWND dialog) {
+		SetDlgItemTextW(dialog, IDC_THREADS, L"");
+		Press(dialog, IDOK);
+	};
+	CHECK(settings() == TRUE);
+	CHECK(IniValue(ini, L"Threads") == L"<none>");
+
+	CHECK(finish());
+	DestroyWindow(param.hwndApp);
+	FreeLibrary(dll);
+	fprintf(stderr, "PASSED\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "--settings"))
+		return SettingsTest();
 	if (argc == 2 && !strcmp(argv[1], "--init-only")) {
 		// A relative path would be searched for next to Host.exe first.
 		wchar_t path[MAX_PATH];

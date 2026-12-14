@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iterator>
 #include "Recognizer.h"
+#include "Settings.h"
+#include "resource.h"
 #define TVTEST_PLUGIN_CLASS_IMPLEMENT
 #pragma warning(push)
 #pragma warning(disable: 4100)
@@ -90,6 +92,8 @@ class WhisperCaption final : public TVTest::CTVTestPlugin {
 	HWND m_Panel = nullptr, m_Overlay = nullptr, m_Video = nullptr;
 	bool m_Enabled = false, m_Show = true, m_Paused = false;
 	RecognizerSettings m_Settings;
+	PluginSettings m_Stored;  // As in the ini
+	std::wstring m_Ini, m_DefaultDirectory;
 	ULONGLONG m_Expires = 0;
 	int m_FontSize = 0;
 	HFONT m_Font = nullptr, m_PanelFont = nullptr;
@@ -105,7 +109,7 @@ public:
 	bool GetPluginInfo(TVTest::PluginInfo *info) override
 	{
 		info->Type = TVTest::PLUGIN_TYPE_NORMAL;
-		info->Flags = TVTest::PLUGIN_FLAG_NONE;
+		info->Flags = TVTest::PLUGIN_FLAG_HASSETTINGS;
 		info->pszPluginName = L"WhisperCaption";
 		info->pszCopyright = L"";
 		info->pszDescription = L"whisper.cpp で音声を文字起こしします。";
@@ -161,81 +165,55 @@ private:
 		if (!size || size >= MAX_PATH)
 			return;
 		const std::wstring module(file);
-		const auto ini = module.substr(0, module.rfind(L'.')) + L".ini";
-		if (GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES)
-			CreateDefaultIni(ini);
-		auto text = [&](LPCWSTR key, LPCWSTR fallback) {
-			wchar_t value[MAX_PATH]{};
-			GetPrivateProfileStringW(L"Settings", key, fallback, value, MAX_PATH, ini.c_str());
-			return std::wstring(value);
-		};
-		auto number = [&](LPCWSTR key, int fallback) {
-			return static_cast<int>(GetPrivateProfileIntW(L"Settings", key, fallback, ini.c_str()));
-		};
+		m_Ini = module.substr(0, module.rfind(L'.')) + L".ini";
+		m_DefaultDirectory = module.substr(0, module.rfind(L'\\')) + L"\\WhisperCaption";
+		CreateDefaultIni(m_Ini); // Only when there is none, so that users find the settings.
+		m_Stored.Load(m_Ini);
+		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+		m_Show = m_Stored.Overlay;
+	}
 
-		m_Show = number(L"Overlay", 1) != 0;
-		auto &s = m_Settings;
-		s.Directory = text(L"Directory", (module.substr(0, module.rfind(L'\\')) + L"\\WhisperCaption").c_str());
-		s.Model = text(L"Model", L"ggml-large-v3-turbo-q5_0.bin");
-		if (PathIsRelative(s.Model))
-			s.Model = s.Directory + L"\\" + s.Model;
-		const auto language = text(L"Language", L"ja");
-		s.Language.clear();
-		for (wchar_t c : language) { // Language codes are ASCII ("ja", "en", "auto").
-			if (c < 0x80)
-				s.Language += static_cast<char>(c);
+	// The settings dialog, from TVTest's plugin settings. Saves to the ini.
+	// Recognition settings apply at once by restarting the recognition.
+	bool ShowSettings(HWND owner)
+	{
+		SettingsDialog dialog{m_Stored, m_DefaultDirectory};
+		TVTest::ShowDialogInfo info{};
+		info.Size = sizeof(info);
+		info.hinst = g_hinstDLL;
+		info.pszTemplate = MAKEINTRESOURCEW(IDD_SETTINGS);
+		info.pMessageFunc = SettingsDialog::Proc;
+		info.pClientData = &dialog;
+		info.hwndOwner = owner ? owner : m_pApp->GetAppWindow();
+		if (m_pApp->ShowDialog(&info) != IDOK)
+			return false;
+		if (!m_Ini.empty() && !dialog.Settings.Save(m_Ini))
+			MessageBoxW(info.hwndOwner, (L"設定を保存できませんでした。\n" + m_Ini).c_str(),
+				L"WhisperCaption", MB_ICONWARNING);
+		const bool restart = m_Enabled && !dialog.Settings.SameRecognition(m_Stored);
+		m_Stored = dialog.Settings;
+		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+		if (restart && (m_Text.Cues.empty() || MessageBoxW(info.hwndOwner,
+				L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
+				L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。",
+				L"WhisperCaption", MB_YESNO | MB_ICONQUESTION) == IDYES))
+			Restart();
+		return true;
+	}
+
+	void Restart()
+	{
+		m_Client.Stop();
+		m_Paused = false;
+		m_Text = {};
+		m_Expires = 0;
+		try {
+			m_Client.Start(m_Settings);
+		} catch (...) {
+			m_Text.Status = L"認識を開始できませんでした";
 		}
-		const int cores = static_cast<int>(std::thread::hardware_concurrency());
-		s.Threads = std::clamp(number(L"Threads", std::clamp(cores / 2, 1, 8)), 1, 64);
-		s.Gpu = number(L"Gpu", 1) != 0;
-		s.StepMs = std::clamp(number(L"StepMs", s.StepMs), 500, 10000);
-		s.LengthMs = std::clamp(number(L"LengthMs", s.LengthMs), 2000, 30000);
-		s.SilenceLevel = std::clamp(number(L"SilenceLevel", 100), 0, 10000) / 10000.0f;
-	}
-
-	// Writes WhisperCaption.ini with the defaults and a comment for each key,
-	// so that users can find and edit the settings. Keep the values in sync
-	// with the fallbacks in LoadSettings(). UTF-16 with a BOM, so that the
-	// profile APIs read non-ASCII paths correctly. An existing file is never
-	// overwritten, and a failure (e.g. a read-only Plugins folder) is ignored:
-	// the defaults apply anyway.
-	static void CreateDefaultIni(const std::wstring &path)
-	{
-		static const wchar_t content[] =
-			L"\uFEFF[Settings]\r\n"
-			L"; モデルのファイル名。相対パスは Directory からの位置\r\n"
-			L"Model=ggml-large-v3-turbo-q5_0.bin\r\n"
-			L"; whisper.dll とモデルのあるフォルダー。既定はプラグインと同じ場所の WhisperCaption\r\n"
-			L";Directory=D:\\whisper\r\n"
-			L"; 認識する言語。auto で自動判定\r\n"
-			L"Language=ja\r\n"
-			L"; 推論スレッド数。既定は論理コア数の半分（最大 8）\r\n"
-			L";Threads=4\r\n"
-			L"; GPU を使うか（GPU 対応でビルドした DLL のみ有効）\r\n"
-			L"Gpu=1\r\n"
-			L"; 推論の間隔 (ms)。短いほど途中結果が速く出ますが負荷が上がります\r\n"
-			L"StepMs=1500\r\n"
-			L"; 発話の区切りがなくても確定する長さ (ms)\r\n"
-			L"LengthMs=10000\r\n"
-			L"; 無音とみなす音量 (RMS × 10000)。BGM で誤認識が多いときは上げます\r\n"
-			L"SilenceLevel=100\r\n"
-			L"; 字幕の初期状態 (1: 表示 / 0: 非表示)\r\n"
-			L"Overlay=1\r\n";
-		HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-			CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (file == INVALID_HANDLE_VALUE)
-			return;
-		DWORD written;
-		const bool ok = WriteFile(file, content, sizeof(content) - sizeof(wchar_t), &written, nullptr)
-			&& written == sizeof(content) - sizeof(wchar_t);
-		CloseHandle(file);
-		if (!ok)
-			DeleteFileW(path.c_str()); // Do not leave a truncated file behind.
-	}
-
-	static bool PathIsRelative(const std::wstring &path)
-	{
-		return !(path.size() >= 2 && (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\')));
+		UpdatePauseCommand();
+		RefreshPanel();
 	}
 
 	void Disable()
@@ -380,6 +358,8 @@ private:
 			if (self.m_Enabled)
 				self.m_Client.Reset();
 			break;
+		case TVTest::EVENT_PLUGINSETTINGS:
+			return self.ShowSettings(reinterpret_cast<HWND>(param));
 		case TVTest::EVENT_COMMAND:
 			if (param == CommandPause) {
 				self.TogglePause();
