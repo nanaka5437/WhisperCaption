@@ -1,0 +1,140 @@
+# Builds the CPU and the CUDA plugin and packs each into a zip.
+# A pushed tag v* publishes the zips as a GitHub release.
+# Run by hand (workflow_dispatch), or for a pull request that changes this
+# workflow, it only keeps the zips as workflow artifacts.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, cuda]
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      # NVIDIA's network installer for CUDA 12.9.1 (Authenticode: NVIDIA Corporation).
+      CUDA_INSTALLER: https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe
+      CUDA_INSTALLER_SHA256: de45c336ab4e9825018b546357dc9de5ded9f89c4f5200ef52b8eeac3b1b4072
+      # Turing, Ampere and Ada. Newer GPUs compile the Ada PTX when the plugin loads.
+      CUDA_ARCHITECTURES: 75-real;86-real;89
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Install CUDA 12.9
+        if: matrix.variant == 'cuda'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'cuda_network.exe'
+          curl.exe -fL --retry 3 -s -S -o $exe $env:CUDA_INSTALLER
+          if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+          if ((Get-FileHash $exe).Hash -ne $env:CUDA_INSTALLER_SHA256) { throw "SHA-256 mismatch: $exe" }
+          # Only what ggml-cuda needs to build.
+          $parts = 'nvcc', 'cudart', 'cublas', 'cublas_dev', 'thrust' | ForEach-Object { "${_}_12.9" }
+          $process = Start-Process $exe -ArgumentList (@('-s') + $parts) -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "CUDA installer failed ($($process.ExitCode))" }
+          $cuda = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9'
+          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw "nvcc.exe not found in $cuda" }
+          "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
+          "$cuda\bin" >> $env:GITHUB_PATH
+
+      # CUDA 12.9 does not accept the newest MSVC: use the 14.44 toolset for it, as in the README.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: ${{ matrix.variant == 'cuda' && '14.44' || '' }}
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $options = @('-B', 'build', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release')
+          if ('${{ matrix.variant }}' -eq 'cuda') {
+            $options += '-DGGML_CUDA=ON', "-DCMAKE_CUDA_ARCHITECTURES=$env:CUDA_ARCHITECTURES"
+          }
+          cmake @options
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+
+      - name: Build
+        run: cmake --build build
+
+      # No model here: the ini and settings dialog tests. CI runs the rest.
+      - name: ctest
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "WhisperCaption-$env:VERSION-${{ matrix.variant }}"
+          $root = "dist/$name"
+          New-Item -ItemType Directory -Force "$root/Plugins/WhisperCaption" | Out-Null
+          Copy-Item build/Plugins/WhisperCaption.tvtp "$root/Plugins/"
+          Copy-Item build/Plugins/WhisperCaption/*.dll "$root/Plugins/WhisperCaption/"
+          Copy-Item scripts/setup.ps1, README.md, LICENSE $root
+          Copy-Item third_party/whisper.cpp/LICENSE "$root/LICENSE-whisper.cpp"
+          Compress-Archive -Path $root -DestinationPath "dist/$name.zip"
+          Get-ChildItem -Recurse $root | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WhisperCaption-${{ env.VERSION }}-${{ matrix.variant }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum *.zip > SHA256SUMS.txt
+          cat > notes.md <<'EOF'
+          ## ダウンロード
+
+          | ファイル | 内容 |
+          |---|---|
+          | `WhisperCaption-*-cuda.zip` | NVIDIA GPU (CUDA 12) 版。GPU や CUDA ランタイムがない PC では CPU で認識します |
+          | `WhisperCaption-*-cpu.zip` | CPU 版 |
+
+          ## インストール
+
+          TVTest を終了し、zip を展開したフォルダーで次を実行します。プラグインをコピーし、Whisper のモデルをダウンロードします。`-Translation` を付けると、ローカル翻訳用の llama-server と TranslateGemma も用意します。
+
+          ```bat
+          powershell -ExecutionPolicy Bypass -File setup.ps1 -Plugins "C:\TVTest\Plugins" -Build .
+          ```
+
+          CUDA 版で GPU を使うには、CUDA 12 のランタイム（`cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`）が必要です。CUDA Toolkit 12.x を入れるか、これらの DLL を `Plugins\WhisperCaption\` に置いてください。詳しくは README を参照してください。
+          EOF
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "WhisperCaption $GITHUB_REF_NAME" --notes-file notes.md --generate-notes "${prerelease[@]}"

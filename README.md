@@ -199,6 +199,19 @@ CUDA 版では、CUDA ランタイムを隠して CPU で動くことを確か�
 
 GitHub Actions（`.github/workflows/ci.yml`）では、プルリクエストと master への push のたびに CUDA なしでビルドし、`ggml-base.en.bin` を使った ctest と翻訳の結合テスト 7 パターンを実行します。GPU を使うテストと実際の llama-server での翻訳は CI では確認しません。
 
+## リリース
+
+`v` で始まるタグを push すると、GitHub Actions（`.github/workflows/release.yml`）が CPU 版と CUDA 版をビルドし、それぞれの zip と `SHA256SUMS.txt` を GitHub Releases に載せます。`v1.0.0-beta1` のように `-` を含むタグはプレリリースになります。
+
+```bat
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+zip には `Plugins\`（プラグインと DLL）、`setup.ps1`、README、ライセンスが入っています。展開したフォルダーで `setup.ps1 -Build .` を実行すると、プラグインのコピーとモデルのダウンロードができます。CUDA 版は CUDA 12.9 でビルドし、Turing（RTX 20）以降の GPU に対応します。CUDA ランタイムは同梱しません。
+
+Actions の画面から手動で実行した場合は、Release は作らず、zip をワークフローの成果物として残します。
+
 チューナーは使いません。モデルを指定して構成すると ctest で実行できます。
 
 モデルを指定しなくても、次のテストは実行されます。
