@@ -144,7 +144,8 @@ def main():
             assert any("country" in source for source in sources)
         if not failure:
             assert "翻訳テスト".encode() in result.stderr
-            history = result.stderr.split(b"history: ", 1)[1].split(b"\n", 1)[0]
+            # The history spans several lines when the model commits phrase by phrase.
+            history = result.stderr.split(b"history: ", 1)[1].split(b"history after switching off", 1)[0]
             assert (b"country" in history) == both
 
 
