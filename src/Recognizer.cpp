@@ -269,7 +269,7 @@ void Recognizer::Reset()
 	m_Pending.clear();
 	m_LastSource.clear();
 	m_TranslationStatus.clear();
-	m_Count = 0;
+	m_Buffer.Clear();
 	m_Skipped = 0;
 	m_PausedAt = GetTickCount64(); // A new session starts now, even while paused.
 	auto status = std::move(m_Result.Status);
@@ -302,12 +302,12 @@ void Recognizer::SetPaused(bool paused)
 	m_Paused = paused;
 	if (paused) {
 		m_PausedAt = GetTickCount64();
-		m_Skipped += static_cast<long long>(m_Count / 3); // Buffered 48 kHz audio that is dropped
+		m_Skipped += (m_Buffer.Dropped() + static_cast<long long>(m_Buffer.Size())) / 3;
 	} else {
 		m_Skipped += static_cast<long long>(GetTickCount64() - m_PausedAt) * SampleRate / 1000;
 	}
 	++m_Epoch;
-	m_Count = 0;
+	m_Buffer.Clear();
 	m_Result.Partial.clear();
 	// No overlap with the audio after the pause, so nothing repeats. Clearing it
 	// also hides the caption while paused.
@@ -331,11 +331,7 @@ void Recognizer::Push(const short *data, size_t frames, int channels)
 		int sum = 0;
 		for (int ch = 0; ch < channels; ++ch)
 			sum += *data++;
-		m_Buffer[(m_Head + m_Count) % m_Buffer.size()] = static_cast<short>(sum / channels);
-		if (m_Count == m_Buffer.size())
-			m_Head = (m_Head + 1) % m_Buffer.size();
-		else
-			++m_Count;
+		m_Buffer.Push(static_cast<short>(sum / channels));
 	}
 	m_PushedAt = Now();
 	m_Changed.notify_one();
@@ -458,7 +454,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		{
 			std::unique_lock lock(m_Mutex);
 			m_Changed.wait(lock, [&] {
-				return m_Stop || m_Generation != generation || m_Epoch != epoch || m_Count >= step * 3;
+				return m_Stop || m_Generation != generation || m_Epoch != epoch || m_Buffer.Size() >= step * 3;
 			});
 			if (m_Stop)
 				return;
@@ -477,12 +473,16 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 				window.clear();
 				continue;
 			}
-			input.resize(m_Count - m_Count % 3);
-			for (auto &sample : input) {
-				sample = m_Buffer[m_Head];
-				m_Head = (m_Head + 1) % m_Buffer.size();
+			if (m_Buffer.Dropped()) {
+				// A gap breaks both the filter history and the recognition window.
+				windowStart += static_cast<long long>(window.size()) + m_Buffer.Dropped() / 3;
+				window.clear();
+				filter = Decimator();
+				m_LastSource.clear();
+				m_Result.Partial.clear();
+				m_Dirty = true;
 			}
-			m_Count -= input.size();
+			m_Buffer.Read(input);
 			windowEndTime = m_PushedAt;
 		}
 		for (size_t i = 0; i < input.size(); i += 3)
