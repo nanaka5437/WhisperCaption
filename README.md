@@ -197,6 +197,8 @@ TranslationServerArgs=-c 2048 -np 1 -ngl 99 --jinja
 
 CUDA 版では、CUDA ランタイムを隠して CPU で動くことを確かめるテスト（`transcribe_jfk_cpu`）も実行されます。大きいモデルでは CPU のテストに時間がかかります。
 
+GitHub Actions（`.github/workflows/ci.yml`）では、プルリクエストと master への push のたびに CUDA なしでビルドし、`ggml-base.en.bin` を使った ctest と翻訳の結合テスト 7 パターンを実行します。GPU を使うテストと実際の llama-server での翻訳は CI では確認しません。
+
 チューナーは使いません。モデルを指定して構成すると ctest で実行できます。
 
 モデルを指定しなくても、次のテストは実行されます。

@@ -1,0 +1,81 @@
+# Builds the plugin without CUDA and runs the tests that need no GPU:
+# ctest (ini, settings dialog, transcription on the CPU with a small model)
+# and the translation tests against the mock llama-server in tests/translation.py.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # English only and small, so that the CPU keeps up with the real-time audio.
+      MODEL_FILE: ggml-base.en.bin
+      MODEL_SHA256: a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # cl.exe and Ninja for the Ninja generator, as in the README.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache the test model
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: whisper-${{ env.MODEL_FILE }}-${{ env.MODEL_SHA256 }}
+
+      - name: Download the test model
+        shell: pwsh
+        run: |
+          $file = "models/$env:MODEL_FILE"
+          if (-not (Test-Path $file) -or (Get-FileHash $file).Hash -ne $env:MODEL_SHA256) {
+            New-Item -ItemType Directory -Force models | Out-Null
+            curl.exe -fL --retry 3 -s -S -o $file "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$env:MODEL_FILE"
+            if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+            if ((Get-FileHash $file).Hash -ne $env:MODEL_SHA256) { throw "SHA-256 mismatch: $file" }
+          }
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          # Forward slashes: the path goes through CMake strings and the test ini.
+          $model = (Resolve-Path "models/$env:MODEL_FILE").Path.Replace('\', '/')
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DWHISPERCAPTION_TEST_MODEL=$model"
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+
+      - name: Build
+        run: cmake --build build
+
+      - name: ctest
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Translation tests
+        shell: pwsh
+        run: |
+          $patterns = @(@(), @('--both'), @('--failure'), @('--gemma', '--both'),
+                        @('--launch'), @('--launch', '--failure'), @('--launch', '--gemma', '--both'))
+          $failed = @()
+          foreach ($flags in $patterns) {
+            $name = if ($flags) { $flags -join ' ' } else { '(plain)' }
+            Write-Host "::group::translation.py $name"
+            python tests/translation.py build @flags
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { $failed += $name; Write-Host "::error::translation.py $name failed ($code)" }
+          }
+          if ($failed) { throw "Failed: $($failed -join ', ')" }
