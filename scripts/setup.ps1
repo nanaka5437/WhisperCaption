@@ -162,14 +162,32 @@ if ($Translation) {
         foreach ($package in $LlamaPackages[$kind]) {
             Get-Verified "$LlamaRelease/$($package.Name)" (Join-Path $download $package.Name) $package.Hash
         }
-        # Only this script writes the folder, so an older build is replaced as a whole.
-        if (Test-Path -LiteralPath $server) { Remove-Item -LiteralPath $server -Recurse -Force }
-        New-Item -ItemType Directory -Path $server | Out-Null
+        # Stage on the same volume. Directory.Move fails if the destination already exists.
+        $id = [guid]::NewGuid().ToString('N')
+        $stage = Join-Path $folder "llama-server-new-$id"
+        $backup = Join-Path $folder "llama-server-backup-$id"
+        New-Item -ItemType Directory -Path $stage | Out-Null
         foreach ($package in $LlamaPackages[$kind]) {
-            Expand-Archive -LiteralPath (Join-Path $download $package.Name) -DestinationPath $server -Force
+            Expand-Archive -LiteralPath (Join-Path $download $package.Name) -DestinationPath $stage -Force
         }
-        Set-Content -LiteralPath $stamp -Value $version -Encoding ASCII
-        Remove-Item -LiteralPath $download -Recurse -Force
+        if (-not (Test-Path -LiteralPath (Join-Path $stage 'llama-server.exe') -PathType Leaf)) {
+            throw "展開したフォルダーに llama-server.exe がありません: $stage"
+        }
+        Set-Content -LiteralPath (Join-Path $stage 'WhisperCaption-setup.txt') -Value $version -Encoding ASCII
+        $existing = Test-Path -LiteralPath $server -PathType Container
+        if ($existing) {
+            [IO.Directory]::Move($server, $backup)
+        }
+        try {
+            [IO.Directory]::Move($stage, $server)
+        } catch {
+            if ($existing) { [IO.Directory]::Move($backup, $server) }
+            throw
+        }
+        if ($existing) { Write-Host "  旧フォルダーを保存しました: $backup" }
+        foreach ($package in $LlamaPackages[$kind]) {
+            Remove-Item -LiteralPath (Join-Path $download $package.Name) -ErrorAction Continue
+        }
         Write-Host "  展開しました: $server"
     }
 
