@@ -35,6 +35,10 @@ HttpClient Client()
 	filter.AllowUI(false);
 	filter.UseProxy(false);
 	filter.CookieUsageBehavior(Filters::HttpCookieUsageBehavior::NoCookies);
+	// The WinINet cache would answer /health with the 200 of a server that has
+	// since been stopped, while a new one is still loading the model.
+	filter.CacheControl().ReadBehavior(Filters::HttpCacheReadBehavior::NoCache);
+	filter.CacheControl().WriteBehavior(Filters::HttpCacheWriteBehavior::NoCache);
 	return HttpClient(filter);
 }
 
