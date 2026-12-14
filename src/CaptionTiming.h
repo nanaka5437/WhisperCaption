@@ -4,6 +4,13 @@
 #include <string_view>
 
 namespace CaptionTiming {
+// Only the first segment can replay the end of the preceding window.
+inline bool Replayed(std::wstring_view previous, std::wstring_view current,
+		bool first, long long offset, size_t overlap)
+{
+	return first && offset >= 0 && static_cast<size_t>(offset) < overlap && previous == current;
+}
+
 // An ellipsis often marks the point where Whisper ran out of audio.
 inline bool SentenceEnd(std::wstring_view text)
 {

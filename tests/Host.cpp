@@ -206,6 +206,10 @@ static std::wstring IniValue(const wchar_t *ini, const wchar_t *key)
 
 static int SettingsTest()
 {
+	CHECK(CaptionTiming::Replayed(L"Yes", L"Yes", true, 0, 3200));
+	CHECK(!CaptionTiming::Replayed(L"Yes", L"Yes", true, 3200, 3200));
+	CHECK(!CaptionTiming::Replayed(L"Yes", L"Yes", false, 0, 3200));
+	CHECK(!CaptionTiming::Replayed(L"Yes", L"No", true, 0, 3200));
 	CHECK(CaptionTiming::SentenceEnd(L"Where is he?”"));
 	CHECK(CaptionTiming::SentenceEnd(L"終了。"));
 	CHECK(!CaptionTiming::SentenceEnd(L"Ask not..."));
