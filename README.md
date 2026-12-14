@@ -124,3 +124,11 @@ ctest --test-dir build --output-on-failure
 | `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanamitm/TVTest](https://github.com/nanamitm/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
 | `third_party\whisper.cpp` | whisper.cpp（git submodule、MIT ライセンス） |
 | `tests\` | 結合テスト用ホストと ctest 用スクリプト |
+
+## ライセンス
+
+WhisperCaption は [MIT ライセンス](LICENSE)です。同梱・参照しているものは次のライセンスに従います。
+
+- `sdk\TVTestPlugin.h`: CC0
+- `third_party\whisper.cpp`: MIT
+- whisper の学習済みモデル（ggml 形式）: 各モデルの配布元の条件に従ってください
