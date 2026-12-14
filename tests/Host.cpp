@@ -503,10 +503,12 @@ int main(int argc, char **argv)
 			Press(panel.hwndItem, translation);
 			CHECK(IniValue(ini, L"Translate") == L"1");
 			Pump(300); // The panel shows the status on the plugin's timer.
-			// The mock server answers /health with 503 for a second: the plugin
-			// waits for the new server, not a cached answer of the stopped one.
+			// A server the plugin starts (--launch) answers /health with 503 for a
+			// second: the plugin waits for it, not a cached answer of the stopped one.
+			// A server started by someone else needs no wait.
+			const auto server = IniValue(ini, L"TranslationServer");
 			Print("status while starting", Text(panel.hwndItem, 101));
-			CHECK(Text(panel.hwndItem, 101).find(L"起動中") != std::wstring::npos);
+			CHECK((Text(panel.hwndItem, 101).find(L"起動中") != std::wstring::npos) == (server != L"<none>" && !server.empty()));
 			for (int i = 0; i < 100 && Text(panel.hwndItem, 101).find(L"起動中") != std::wstring::npos; ++i)
 				Pump(100);
 			Print("status after switching on", Text(panel.hwndItem, 101));
