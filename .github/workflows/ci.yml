@@ -24,17 +24,15 @@ jobs:
       MODEL_FILE: ggml-base.en.bin
       MODEL_SHA256: a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
       # cl.exe and Ninja for the Ninja generator, as in the README.
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
+      - uses: ./.github/actions/msvc
 
       - name: Cache the test model
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: models
           key: whisper-${{ env.MODEL_FILE }}-${{ env.MODEL_SHA256 }}

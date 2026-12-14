@@ -29,7 +29,7 @@ jobs:
       # Turing, Ampere and Ada. Newer GPUs compile the Ada PTX when the plugin loads.
       CUDA_ARCHITECTURES: 75-real;86-real;89
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -57,9 +57,8 @@ jobs:
           "$cuda\bin" >> $env:GITHUB_PATH
 
       # CUDA 12.9 does not accept the newest MSVC: use the 14.44 toolset for it, as in the README.
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ./.github/actions/msvc
         with:
-          arch: x64
           toolset: ${{ matrix.variant == 'cuda' && '14.44' || '' }}
 
       - name: Configure
@@ -92,7 +91,7 @@ jobs:
           Compress-Archive -Path $root -DestinationPath "dist/$name.zip"
           Get-ChildItem -Recurse $root | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: WhisperCaption-${{ env.VERSION }}-${{ matrix.variant }}
           path: dist/*.zip
@@ -105,7 +104,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
