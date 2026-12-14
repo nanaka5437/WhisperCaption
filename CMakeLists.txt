@@ -1,0 +1,91 @@
+cmake_minimum_required(VERSION 3.21)
+project(WhisperCaption LANGUAGES C CXX)
+
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "WhisperCaption supports 64-bit Windows (x64) only.")
+endif()
+
+set(WHISPER_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp" CACHE PATH
+    "whisper.cpp source tree (default: the git submodule)")
+option(WHISPERCAPTION_BUILD_TESTS "Build the integration test host" ON)
+set(WHISPERCAPTION_TEST_MODEL "" CACHE FILEPATH
+    "ggml model for the ctest integration test (e.g. ggml-tiny.bin). Empty: no test.")
+
+if(NOT EXISTS "${WHISPER_CPP_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "whisper.cpp not found in ${WHISPER_CPP_DIR}. "
+        "Run 'git submodule update --init' or set -DWHISPER_CPP_DIR=...")
+endif()
+
+# whisper.cpp is built as DLLs that the plugin delay-loads from its own
+# folder, so TVTest does not need them next to TVTest.exe.
+# GPU backends are selected with the usual options, e.g. -DGGML_CUDA=ON.
+set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
+
+# The plugin itself
+add_library(WhisperCaption SHARED
+    src/WhisperCaption.cpp
+    src/Recognizer.cpp
+    src/Recognizer.h
+)
+set_target_properties(WhisperCaption PROPERTIES
+    PREFIX ""
+    SUFFIX ".tvtp"
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    # Static CRT: the plugin does not depend on the VC++ runtime being installed.
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+)
+target_include_directories(WhisperCaption PRIVATE sdk)
+target_compile_definitions(WhisperCaption PRIVATE UNICODE _UNICODE)
+target_compile_options(WhisperCaption PRIVATE /utf-8 /W4)
+target_link_libraries(WhisperCaption PRIVATE whisper delayimp)
+target_link_options(WhisperCaption PRIVATE /DELAYLOAD:whisper.dll)
+
+# Lay out build/Plugins exactly as TVTest's Plugins folder expects:
+#   Plugins/WhisperCaption.tvtp
+#   Plugins/WhisperCaption/whisper.dll, ggml*.dll
+set(WHISPERCAPTION_PLUGINS_DIR "${CMAKE_BINARY_DIR}/Plugins")
+set(runtime_dlls)
+foreach(target whisper ggml ggml-base ggml-cpu ggml-cuda ggml-vulkan ggml-blas)
+    if(TARGET ${target})
+        list(APPEND runtime_dlls "$<TARGET_FILE:${target}>")
+    endif()
+endforeach()
+add_custom_command(TARGET WhisperCaption POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${WHISPERCAPTION_PLUGINS_DIR}/WhisperCaption"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:WhisperCaption>" "${WHISPERCAPTION_PLUGINS_DIR}/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtime_dlls} "${WHISPERCAPTION_PLUGINS_DIR}/WhisperCaption/"
+    COMMENT "Collecting the plugin and whisper.cpp DLLs in ${WHISPERCAPTION_PLUGINS_DIR}"
+    VERBATIM
+)
+
+# Integration test: a minimal TVTest host that feeds a WAV file through the
+# plugin's audio callback and checks the transcript.
+if(WHISPERCAPTION_BUILD_TESTS)
+    add_executable(WhisperCaptionTestHost tests/Host.cpp)
+    target_include_directories(WhisperCaptionTestHost PRIVATE sdk)
+    target_compile_definitions(WhisperCaptionTestHost PRIVATE UNICODE _UNICODE)
+    target_compile_options(WhisperCaptionTestHost PRIVATE /utf-8)
+    target_link_libraries(WhisperCaptionTestHost PRIVATE user32)
+    add_dependencies(WhisperCaptionTestHost WhisperCaption)
+
+    if(WHISPERCAPTION_TEST_MODEL)
+        enable_testing()
+        add_test(NAME transcribe_jfk
+            COMMAND ${CMAKE_COMMAND}
+                -DHOST=$<TARGET_FILE:WhisperCaptionTestHost>
+                -DPLUGINS_DIR=${WHISPERCAPTION_PLUGINS_DIR}
+                -DWORK_DIR=${CMAKE_BINARY_DIR}/test
+                -DMODEL=${WHISPERCAPTION_TEST_MODEL}
+                -DWAV=${WHISPER_CPP_DIR}/samples/jfk.wav
+                -DEXPECT=country
+                -DLANGUAGE=en
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.cmake
+        )
+        set_tests_properties(transcribe_jfk PROPERTIES TIMEOUT 300)
+    endif()
+endif()

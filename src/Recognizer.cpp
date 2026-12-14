@@ -1,0 +1,383 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include "Recognizer.h"
+#include "whisper.h"
+
+namespace {
+constexpr int SampleRate = WHISPER_SAMPLE_RATE; // 16 kHz
+constexpr size_t KeepSamples = SampleRate / 5;  // Overlap kept between windows (200 ms)
+constexpr size_t TailSamples = SampleRate * 7 / 10; // Trailing silence that ends an utterance
+
+// Windowed sinc low-pass filter before decimation by three. Retain state
+// across packets so packet boundaries do not introduce discontinuities.
+class Decimator {
+	static constexpr int Radius = 31;
+	double m_Taps[2 * Radius + 1]{};
+	short m_History[2 * Radius + 1]{};
+	size_t m_Pos = 0;
+
+public:
+	Decimator()
+	{
+		constexpr double pi = 3.141592653589793;
+		constexpr double cutoff = 6800.0 / 48000;
+		double sum = 0;
+		for (int i = -Radius; i <= Radius; ++i) {
+			const double sinc = i ? sin(2 * pi * cutoff * i) / (pi * i) : 2 * cutoff;
+			sum += m_Taps[i + Radius] = sinc * (0.54 + 0.46 * cos(pi * i / Radius));
+		}
+		for (auto &tap : m_Taps)
+			tap /= sum;
+	}
+
+	float Convert(const short *samples)
+	{
+		for (int i = 0; i < 3; ++i) {
+			m_History[m_Pos] = samples[i];
+			m_Pos = (m_Pos + 1) % std::size(m_History);
+		}
+		size_t pos = m_Pos;
+		double sum = 0;
+		for (double tap : m_Taps) {
+			sum += m_History[pos] * tap;
+			pos = (pos + 1) % std::size(m_History);
+		}
+		return static_cast<float>(std::clamp(sum / 32768.0, -1.0, 1.0));
+	}
+};
+
+float Rms(const float *begin, const float *end)
+{
+	if (begin == end)
+		return 0;
+	double sum = 0;
+	for (auto p = begin; p != end; ++p)
+		sum += double(*p) * *p;
+	return static_cast<float>(std::sqrt(sum / (end - begin)));
+}
+
+std::wstring Widen(const char *utf8)
+{
+	const int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+	if (length <= 1)
+		return {};
+	std::wstring text(length - 1, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, text.data(), length);
+	return text;
+}
+
+std::string Narrow(const std::wstring &text)
+{
+	const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+	if (length <= 1)
+		return {};
+	std::string bytes(length - 1, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, bytes.data(), length, nullptr, nullptr);
+	return bytes;
+}
+
+std::wstring Trim(std::wstring text)
+{
+	const auto first = text.find_first_not_of(L" \t\r\n");
+	if (first == std::wstring::npos)
+		return {};
+	return text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
+}
+
+// "H:MM:SS.mmm", the format SaveTranscript() expects.
+std::wstring FormatTime(long long samples)
+{
+	const long long ms = samples * 1000 / SampleRate;
+	wchar_t text[32];
+	swprintf_s(text, L"%lld:%02lld:%02lld.%03lld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
+	return text;
+}
+
+void Log(ggml_log_level level, const char *text, void *)
+{
+	if (level >= GGML_LOG_LEVEL_WARN)
+		OutputDebugStringA(text);
+}
+
+// Loads whisper.dll and its ggml*.dll from the plugin's folder. A CUDA build
+// also needs cudart/cublas, which are found in the folder itself or in the
+// CUDA Toolkit (CUDA_PATH, CUDA_PATH_Vxx_y). PATH is not searched here, so add
+// those folders for the duration of the load.
+bool LoadWhisper(const std::wstring &path)
+{
+	std::vector<DLL_DIRECTORY_COOKIE> cookies;
+	auto add = [&](std::wstring dir) {
+		for (auto sub : {L"\\bin", L"\\bin\\x64"}) {
+			const auto bin = dir + sub;
+			const DWORD attributes = GetFileAttributesW(bin.c_str());
+			if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+				continue;
+			if (auto cookie = AddDllDirectory(bin.c_str()))
+				cookies.push_back(cookie);
+		}
+	};
+	if (auto env = GetEnvironmentStringsW()) {
+		for (auto p = env; *p; p += wcslen(p) + 1) {
+			const std::wstring entry(p);
+			const auto eq = entry.find(L'=');
+			if (eq != std::wstring::npos && entry.rfind(L"CUDA_PATH", 0) == 0)
+				add(entry.substr(eq + 1));
+		}
+		FreeEnvironmentStringsW(env);
+	}
+	HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
+		LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+	for (auto cookie : cookies)
+		RemoveDllDirectory(cookie);
+	return module != nullptr;
+}
+
+struct AbortState {
+	const std::atomic<bool> *Stop;
+	const std::atomic<unsigned> *Generation;
+	unsigned Expected;
+};
+}
+
+void Recognizer::Start(const RecognizerSettings &settings)
+{
+	m_Stop = false;
+	{
+		std::lock_guard lock(m_Mutex);
+		m_Result = {};
+		m_Result.Status = L"準備中";
+	}
+	Reset();
+	m_Worker = std::thread(&Recognizer::Run, this, settings);
+}
+
+void Recognizer::Reset()
+{
+	std::lock_guard lock(m_Mutex);
+	++m_Generation;
+	m_Count = 0;
+	auto status = std::move(m_Result.Status);
+	m_Result = {};
+	m_Result.Status = std::move(status);
+	m_Dirty = true;
+	m_Changed.notify_one();
+}
+
+void Recognizer::Stop()
+{
+	{
+		std::lock_guard lock(m_Mutex);
+		m_Stop = true;
+		m_Changed.notify_one();
+	}
+	if (m_Worker.joinable())
+		m_Worker.join();
+}
+
+void Recognizer::Push(const short *data, size_t frames, int channels)
+{
+	std::unique_lock lock(m_Mutex, std::try_to_lock);
+	// With spatial audio TVTest does not downmix, so 22.2ch arrives as 24 channels.
+	if (!lock || m_Stop || channels < 1 || channels > 32)
+		return;
+	for (size_t i = 0; i < frames; ++i) {
+		int sum = 0;
+		for (int ch = 0; ch < channels; ++ch)
+			sum += *data++;
+		m_Buffer[(m_Head + m_Count) % m_Buffer.size()] = static_cast<short>(sum / channels);
+		if (m_Count == m_Buffer.size())
+			m_Head = (m_Head + 1) % m_Buffer.size();
+		else
+			++m_Count;
+	}
+	m_Changed.notify_one();
+}
+
+bool Recognizer::Poll(Transcript &result)
+{
+	std::lock_guard lock(m_Mutex);
+	if (!m_Dirty)
+		return false;
+	result = m_Result;
+	m_Dirty = false;
+	return true;
+}
+
+void Recognizer::SetStatus(const std::wstring &status)
+{
+	std::lock_guard lock(m_Mutex);
+	m_Result.Status = status;
+	m_Dirty = true;
+}
+
+bool Recognizer::Abort(void *data)
+{
+	auto &state = *static_cast<AbortState *>(data);
+	return *state.Stop || *state.Generation != state.Expected;
+}
+
+void Recognizer::Run(RecognizerSettings settings)
+{
+	whisper_context *ctx = nullptr;
+	try {
+		// whisper.dll is delay-loaded. Load it from the plugin's own folder so
+		// that its ggml*.dll dependencies resolve there too.
+		const auto dll = settings.Directory + L"\\whisper.dll";
+		if (!LoadWhisper(dll)) {
+			SetStatus(L"whisper.dll を読み込めません: " + dll);
+		} else if (GetFileAttributesW(settings.Model.c_str()) == INVALID_FILE_ATTRIBUTES) {
+			SetStatus(L"モデルがありません: " + settings.Model);
+		} else {
+			SetStatus(L"モデル読み込み中");
+			whisper_log_set(Log, nullptr);
+			auto params = whisper_context_default_params();
+			params.use_gpu = settings.Gpu;
+			ctx = whisper_init_from_file_with_params(Narrow(settings.Model).c_str(), params);
+			if (!ctx)
+				SetStatus(L"モデルを読み込めません: " + settings.Model);
+		}
+		if (ctx) {
+			SetStatus(L"認識中");
+			Recognize(settings, ctx);
+		}
+	} catch (...) {
+		SetStatus(L"認識エラーのため停止しました");
+	}
+	if (ctx)
+		whisper_free(ctx);
+	// Stay idle until disabled, keeping the error message visible.
+	std::unique_lock lock(m_Mutex);
+	m_Changed.wait(lock, [&] { return m_Stop.load(); });
+}
+
+void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *ctx)
+{
+	const size_t step = size_t(std::max(500, settings.StepMs)) * SampleRate / 1000;
+	const size_t length = std::max(step * 2, size_t(std::max(2000, settings.LengthMs)) * SampleRate / 1000);
+
+	auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+	params.n_threads = std::max(1, settings.Threads);
+	params.language = settings.Language.c_str();
+	params.translate = false;
+	params.no_context = true;       // Conditioning on earlier text tends to loop.
+	params.print_progress = false;
+	params.print_realtime = false;
+	params.print_special = false;
+	params.print_timestamps = false;
+	params.suppress_blank = true;
+	params.suppress_nst = true;     // No "(音楽)" style non-speech tokens
+	params.temperature_inc = 0.0f;  // No fallback decoding. Faster, fewer hallucinations.
+	params.no_speech_thold = 0.6f;
+
+	AbortState abort{&m_Stop, &m_Generation, 0};
+	params.abort_callback = Abort;
+	params.abort_callback_user_data = &abort;
+
+	Decimator filter;
+	std::vector<short> input;
+	std::vector<float> window;  // 16 kHz mono, the audio being recognized
+	long long windowStart = 0;  // Position of window[0] since the session started
+	unsigned generation = ~0u;
+
+	for (;;) {
+		{
+			std::unique_lock lock(m_Mutex);
+			m_Changed.wait(lock, [&] {
+				return m_Stop || m_Generation != generation || m_Count >= step * 3;
+			});
+			if (m_Stop)
+				return;
+			if (m_Generation != generation) {
+				// Channel change, reset or clear. Start a new session.
+				generation = m_Generation;
+				filter = Decimator();
+				window.clear();
+				windowStart = 0;
+				continue;
+			}
+			input.resize(m_Count - m_Count % 3);
+			for (auto &sample : input) {
+				sample = m_Buffer[m_Head];
+				m_Head = (m_Head + 1) % m_Buffer.size();
+			}
+			m_Count -= input.size();
+		}
+		for (size_t i = 0; i < input.size(); i += 3)
+			window.push_back(filter.Convert(&input[i]));
+
+		auto keepTail = [&](size_t keep) {
+			if (window.size() > keep) {
+				windowStart += window.size() - keep;
+				window.erase(window.begin(), window.end() - keep);
+			}
+		};
+
+		// Skip inference when the whole window is silent.
+		const float level = Rms(window.data(), window.data() + window.size());
+		if (level < settings.SilenceLevel) {
+			keepTail(KeepSamples);
+			std::lock_guard lock(m_Mutex);
+			if (generation == m_Generation && !m_Result.Partial.empty()) {
+				m_Result.Partial.clear();
+				m_Dirty = true;
+			}
+			continue;
+		}
+
+		// Commit at a pause in speech or when the window gets too long.
+		const float tail = window.size() > TailSamples
+			? Rms(window.data() + window.size() - TailSamples, window.data() + window.size()) : level;
+		const bool commit = window.size() >= length
+			|| (window.size() >= step * 2 && tail < std::max(settings.SilenceLevel, level * 0.35f));
+
+		abort.Expected = generation;
+		if (whisper_full(ctx, params, window.data(), static_cast<int>(window.size())) != 0) {
+			// Aborted by Stop() or Reset(): the loop starts over. Otherwise drop
+			// this window so that a failure does not let it grow without limit.
+			if (!Abort(&abort))
+				keepTail(KeepSamples);
+			continue;
+		}
+
+		std::vector<Transcript::Cue> cues;
+		std::wstring text;
+		const int count = whisper_full_n_segments(ctx);
+		for (int i = 0; i < count; ++i) {
+			if (whisper_full_get_segment_no_speech_prob(ctx, i) > params.no_speech_thold)
+				continue;
+			auto segment = Trim(Widen(whisper_full_get_segment_text(ctx, i)));
+			if (segment.empty())
+				continue;
+			// Timestamps are in 10 ms units.
+			const long long t0 = windowStart + whisper_full_get_segment_t0(ctx, i) * SampleRate / 100;
+			const long long t1 = windowStart + whisper_full_get_segment_t1(ctx, i) * SampleRate / 100;
+			text += segment;
+			cues.push_back({FormatTime(t0), FormatTime(std::max(t0, t1)), std::move(segment)});
+		}
+
+		std::lock_guard lock(m_Mutex);
+		if (m_Stop || generation != m_Generation)
+			continue;
+		if (commit) {
+			for (auto &cue : cues) {
+				// The 200 ms overlap can repeat the last phrase. Drop exact repeats.
+				if (cue.Text == m_Result.Last)
+					continue;
+				m_Result.Last = cue.Text;
+				m_Result.History += cue.Start + L"  " + cue.Text + L"\r\n";
+				m_Result.Cues.push_back(std::move(cue));
+			}
+			m_Result.Partial.clear();
+		} else {
+			m_Result.Partial = std::move(text);
+		}
+		m_Result.Status = L"認識中";
+		m_Dirty = true;
+		if (commit)
+			keepTail(KeepSamples);
+	}
+}

@@ -1,0 +1,166 @@
+// Minimal TVTest host for the whisper.cpp integration test. No tuner required.
+// Usage: Host.exe <16 kHz mono 16-bit WAV> <expected word>
+// Run in a folder containing WhisperCaption.tvtp, WhisperCaption.ini and the
+// WhisperCaption folder with whisper.dll, ggml*.dll and the model.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+#include "TVTestPlugin.h"
+
+using namespace TVTest;
+static EventCallbackFunc Event;
+static AudioCallbackFunc Audio;
+static void *EventData, *AudioData;
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAILED: %s (line %d)\n", #x, __LINE__); exit(1); } } while (0)
+
+static LRESULT CALLBACK Callback(PluginParam *, MessageCode message, LPARAM fn, LPARAM data)
+{
+	if (message == MESSAGE_SETEVENTCALLBACK) {
+		Event = reinterpret_cast<EventCallbackFunc>(fn);
+		EventData = reinterpret_cast<void *>(data);
+	} else if (message == MESSAGE_SETAUDIOCALLBACK) {
+		Audio = reinterpret_cast<AudioCallbackFunc>(fn);
+		AudioData = reinterpret_cast<void *>(data);
+	}
+	return TRUE;
+}
+
+// Reads the data chunk of a 16 kHz mono 16-bit PCM WAV file.
+static std::vector<short> ReadWav(const char *path)
+{
+	std::ifstream file(path, std::ios::binary);
+	char riff[12];
+	CHECK(file.read(riff, 12) && !memcmp(riff, "RIFF", 4) && !memcmp(riff + 8, "WAVE", 4));
+	for (;;) {
+		char id[4];
+		unsigned size;
+		CHECK(file.read(id, 4) && file.read(reinterpret_cast<char *>(&size), 4));
+		if (!memcmp(id, "fmt ", 4)) {
+			std::vector<char> fmt(size);
+			CHECK(file.read(fmt.data(), size));
+			CHECK(*reinterpret_cast<short *>(&fmt[0]) == 1 && *reinterpret_cast<short *>(&fmt[2]) == 1
+				&& *reinterpret_cast<int *>(&fmt[4]) == 16000 && *reinterpret_cast<short *>(&fmt[14]) == 16);
+		} else if (!memcmp(id, "data", 4)) {
+			std::vector<short> pcm(size / 2);
+			CHECK(file.read(reinterpret_cast<char *>(pcm.data()), size));
+			return pcm;
+		} else {
+			file.seekg(size + (size & 1), std::ios::cur);
+		}
+	}
+}
+
+static std::wstring Text(HWND panel, int id)
+{
+	wchar_t text[4096]{};
+	GetDlgItemTextW(panel, id, text, 4096);
+	return text;
+}
+
+static void Print(const char *label, const std::wstring &text)
+{
+	char bytes[8192]{};
+	WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, bytes, sizeof(bytes), nullptr, nullptr);
+	fprintf(stderr, "%s: %s\n", label, bytes);
+}
+
+static void Pump(int ms)
+{
+	const ULONGLONG end = GetTickCount64() + ms;
+	do {
+		MSG msg;
+		while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+			DispatchMessage(&msg);
+		Sleep(5);
+	} while (GetTickCount64() < end);
+}
+
+int main(int argc, char **argv)
+{
+	CHECK(argc == 3);
+	SetConsoleOutputCP(CP_UTF8);
+	const auto mono = ReadWav(argv[1]);
+	// argv is in the ANSI code page. Convert so that Japanese words work too.
+	std::wstring expected(MultiByteToWideChar(CP_ACP, 0, argv[2], -1, nullptr, 0), L'\0');
+	MultiByteToWideChar(CP_ACP, 0, argv[2], -1, &expected[0], static_cast<int>(expected.size()));
+	expected.resize(wcslen(expected.c_str()));
+
+	// TVTest delivers 48 kHz stereo. Upsample by repetition; the plugin's
+	// low-pass filter removes the images above 8 kHz.
+	std::vector<short> stereo;
+	for (short s : mono)
+		for (int i = 0; i < 6; ++i)
+			stereo.push_back(s);
+	std::vector<short> silence(48000 * 2 * 3);
+
+	wchar_t path[MAX_PATH];
+	CHECK(GetFullPathNameW(L"WhisperCaption.tvtp", MAX_PATH, path, nullptr));
+	HMODULE dll = LoadLibraryW(path);
+	CHECK(dll);
+	auto init = reinterpret_cast<BOOL (WINAPI *)(PluginParam *)>(GetProcAddress(dll, "TVTInitialize"));
+	auto finish = reinterpret_cast<BOOL (WINAPI *)()>(GetProcAddress(dll, "TVTFinalize"));
+	PluginParam param{};
+	param.Callback = Callback;
+	param.hwndApp = CreateWindowW(L"STATIC", nullptr, WS_POPUP, -30000, -30000, 500, 300, nullptr, nullptr, nullptr, nullptr);
+	CHECK(param.hwndApp && init && finish && init(&param));
+	WNDCLASSW video{};
+	video.lpfnWndProc = DefWindowProcW;
+	video.lpszClassName = L"TVTest Video Container";
+	video.hInstance = GetModuleHandle(nullptr);
+	CHECK(RegisterClassW(&video));
+	CHECK(CreateWindowW(video.lpszClassName, nullptr, WS_CHILD | WS_VISIBLE,
+		0, 0, 500, 300, param.hwndApp, nullptr, video.hInstance, nullptr));
+	ShowWindow(param.hwndApp, SW_SHOWNOACTIVATE);
+	PanelItemCreateEventInfo panel{};
+	panel.EventInfo.Event = PANEL_ITEM_EVENT_CREATE;
+	panel.ItemRect = {0, 0, 500, 300};
+	panel.hwndParent = param.hwndApp;
+	CHECK(Event(EVENT_PANELITEM_NOTIFY, reinterpret_cast<LPARAM>(&panel), 0, EventData));
+	CHECK(Event(EVENT_PLUGINENABLE, TRUE, 0, EventData) && Audio);
+
+	// Wait for the model to load.
+	for (int i = 0; i < 600 && Text(panel.hwndItem, 101) != L"認識中"; ++i)
+		Pump(100);
+	Print("status", Text(panel.hwndItem, 101));
+	CHECK(Text(panel.hwndItem, 101) == L"認識中");
+
+	for (int session = 1; session <= 2; ++session) {
+		if (session == 2) {
+			Event(EVENT_CHANNELCHANGE, 0, 0, EventData);
+			Pump(200);
+			CHECK(Text(panel.hwndItem, 102).empty()); // History is per session.
+		}
+		// Feed 100 ms packets in real time, then silence to end the utterance.
+		const size_t packet = 4800 * 2;
+		bool sawPartial = false;
+		auto feed = [&](std::vector<short> &pcm) {
+			for (size_t pos = 0; pos < pcm.size(); pos += packet) {
+				const size_t n = min(packet, pcm.size() - pos);
+				Audio(pcm.data() + pos, static_cast<DWORD>(n / 2), 2, AudioData);
+				Pump(100);
+				sawPartial |= !Text(panel.hwndItem, 103).empty();
+			}
+		};
+		feed(stereo);
+		std::wstring history;
+		for (int i = 0; i < 20 && (history = Text(panel.hwndItem, 102)).find(expected) == std::wstring::npos; ++i)
+			feed(silence);
+		Print("history", history);
+		CHECK(history.find(expected) != std::wstring::npos);
+		CHECK(history.rfind(L"0:00:", 0) == 0); // Session time stamp
+		CHECK(Text(panel.hwndItem, 103).empty()); // Partial cleared after the commit
+		fprintf(stderr, "session %d ok (partial seen: %s)\n", session, sawPartial ? "yes" : "no");
+	}
+
+	CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
+	CHECK(finish());
+	fprintf(stderr, "finalized\n");
+	DestroyWindow(param.hwndApp);
+	FreeLibrary(dll);
+	fprintf(stderr, "PASSED\n");
+}

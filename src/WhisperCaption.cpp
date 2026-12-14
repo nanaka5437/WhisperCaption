@@ -1,0 +1,441 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <commdlg.h>
+#include <algorithm>
+#include <fstream>
+#include "Recognizer.h"
+#define TVTEST_PLUGIN_CLASS_IMPLEMENT
+#pragma warning(push)
+#pragma warning(disable: 4100)
+#include "TVTestPlugin.h"
+#pragma warning(pop)
+
+#pragma comment(lib, "comdlg32.lib")
+
+namespace {
+constexpr wchar_t WindowClass[] = L"TVTest WhisperCaption";
+enum { Status = 101, History, Partial, Overlay, Save, Clear };
+
+std::wstring Timestamp(std::wstring time, bool vtt)
+{
+	if (time.find(L':') == 1)
+		time.insert(0, 1, L'0');
+	auto dot = time.find(L'.');
+	if (dot == std::wstring::npos) {
+		dot = time.size();
+		time += L'.';
+	}
+	time[dot] = vtt ? L'.' : L',';
+	time.resize(dot + 4, L'0');
+	return time;
+}
+
+void SaveTranscript(HWND owner, const Transcript transcript)
+{
+	wchar_t file[MAX_PATH] = L"WhisperCaption";
+	OPENFILENAMEW dialog{sizeof(dialog)};
+	dialog.hwndOwner = owner;
+	dialog.lpstrFile = file;
+	dialog.nMaxFile = MAX_PATH;
+	dialog.lpstrFilter = L"テキスト (*.txt)\0*.txt\0SubRip (*.srt)\0*.srt\0WebVTT (*.vtt)\0*.vtt\0";
+	dialog.lpstrDefExt = L"txt";
+	dialog.nFilterIndex = 1;
+	dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+	if (!GetSaveFileNameW(&dialog))
+		return;
+
+	std::wstring content;
+	if (dialog.nFilterIndex == 1) {
+		content = transcript.History;
+	} else {
+		const bool vtt = dialog.nFilterIndex == 3;
+		if (vtt)
+			content = L"WEBVTT\r\n\r\n";
+		size_t index = 0;
+		for (const auto &cue : transcript.Cues) {
+			if (!vtt)
+				content += std::to_wstring(++index) + L"\r\n";
+			content += Timestamp(cue.Start, vtt) + L" --> " + Timestamp(cue.End, vtt)
+				+ L"\r\n" + cue.Text + L"\r\n\r\n";
+		}
+	}
+	const int length = static_cast<int>(content.size());
+	std::string bytes(WideCharToMultiByte(CP_UTF8, 0, content.data(), length, nullptr, 0, nullptr, nullptr), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, content.data(), length, bytes.data(), static_cast<int>(bytes.size()), nullptr, nullptr);
+	std::ofstream output(file, std::ios::binary);
+	output << bytes;
+	output.close();
+	if (!output)
+		MessageBoxW(owner, L"保存できませんでした。", L"WhisperCaption", MB_ICONERROR);
+}
+
+class WhisperCaption final : public TVTest::CTVTestPlugin {
+	Recognizer m_Client;
+	Transcript m_Text;
+	HWND m_Panel = nullptr, m_Overlay = nullptr, m_Video = nullptr;
+	bool m_Enabled = false, m_Show = true;
+	RecognizerSettings m_Settings;
+	ULONGLONG m_Expires = 0;
+	int m_FontSize = 0;
+	HFONT m_Font = nullptr, m_PanelFont = nullptr;
+
+public:
+	bool GetPluginInfo(TVTest::PluginInfo *info) override
+	{
+		info->Type = TVTest::PLUGIN_TYPE_NORMAL;
+		info->Flags = TVTest::PLUGIN_FLAG_NONE;
+		info->pszPluginName = L"WhisperCaption";
+		info->pszCopyright = L"";
+		info->pszDescription = L"whisper.cpp で音声を文字起こしします。";
+		return true;
+	}
+
+	bool Initialize() override
+	{
+		LoadSettings();
+
+		WNDCLASSW wc{};
+		wc.lpfnWndProc = WindowProc;
+		wc.hInstance = g_hinstDLL;
+		wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+		wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+		wc.lpszClassName = WindowClass;
+		if (!RegisterClassW(&wc))
+			return false;
+
+		TVTest::PanelItemInfo panel{};
+		panel.Size = sizeof(panel);
+		panel.Style = TVTest::PANEL_ITEM_STYLE_NEEDFOCUS;
+		panel.pszIDText = L"WhisperCaption";
+		panel.pszTitle = L"文字起こし";
+		if (!m_pApp->RegisterPanelItem(&panel) || !m_pApp->SetEventCallback(Event, this)) {
+			UnregisterClassW(WindowClass, g_hinstDLL);
+			return false;
+		}
+		return true;
+	}
+
+	bool Finalize() override
+	{
+		Disable();
+		if (m_Panel)
+			DestroyWindow(m_Panel);
+		UnregisterClassW(WindowClass, g_hinstDLL);
+		return true;
+	}
+
+private:
+	// WhisperCaption.ini next to the plugin. whisper.dll, ggml*.dll and the
+	// model live in the WhisperCaption folder next to the plugin.
+	void LoadSettings()
+	{
+		wchar_t file[MAX_PATH]{};
+		const DWORD size = GetModuleFileNameW(g_hinstDLL, file, MAX_PATH);
+		if (!size || size >= MAX_PATH)
+			return;
+		const std::wstring module(file);
+		const auto ini = module.substr(0, module.rfind(L'.')) + L".ini";
+		auto text = [&](LPCWSTR key, LPCWSTR fallback) {
+			wchar_t value[MAX_PATH]{};
+			GetPrivateProfileStringW(L"Settings", key, fallback, value, MAX_PATH, ini.c_str());
+			return std::wstring(value);
+		};
+		auto number = [&](LPCWSTR key, int fallback) {
+			return static_cast<int>(GetPrivateProfileIntW(L"Settings", key, fallback, ini.c_str()));
+		};
+
+		m_Show = number(L"Overlay", 1) != 0;
+		auto &s = m_Settings;
+		s.Directory = text(L"Directory", (module.substr(0, module.rfind(L'\\')) + L"\\WhisperCaption").c_str());
+		s.Model = text(L"Model", L"ggml-large-v3-turbo-q5_0.bin");
+		if (PathIsRelative(s.Model))
+			s.Model = s.Directory + L"\\" + s.Model;
+		const auto language = text(L"Language", L"ja");
+		s.Language.clear();
+		for (wchar_t c : language) { // Language codes are ASCII ("ja", "en", "auto").
+			if (c < 0x80)
+				s.Language += static_cast<char>(c);
+		}
+		const int cores = static_cast<int>(std::thread::hardware_concurrency());
+		s.Threads = std::clamp(number(L"Threads", std::clamp(cores / 2, 1, 8)), 1, 64);
+		s.Gpu = number(L"Gpu", 1) != 0;
+		s.StepMs = std::clamp(number(L"StepMs", s.StepMs), 500, 10000);
+		s.LengthMs = std::clamp(number(L"LengthMs", s.LengthMs), 2000, 30000);
+		s.SilenceLevel = std::clamp(number(L"SilenceLevel", 100), 0, 10000) / 10000.0f;
+	}
+
+	static bool PathIsRelative(const std::wstring &path)
+	{
+		return !(path.size() >= 2 && (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\')));
+	}
+
+	void Disable()
+	{
+		if (m_Enabled)
+			m_pApp->SetAudioCallback(nullptr);
+		m_Enabled = false;
+		m_Client.Stop();
+		if (m_Overlay)
+			DestroyWindow(m_Overlay);
+		if (m_Font)
+			DeleteObject(m_Font);
+		m_Font = nullptr;
+		m_FontSize = 0;
+		m_Expires = 0;
+		m_Text = {};
+		RefreshPanel();
+	}
+
+	bool Enable()
+	{
+		m_Overlay = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+			WindowClass, nullptr, WS_POPUP, 0, 0, 0, 0, m_pApp->GetAppWindow(), nullptr, g_hinstDLL, this);
+		if (!m_Overlay)
+			return false;
+		SetLayeredWindowAttributes(m_Overlay, 0, 220, LWA_ALPHA);
+		try {
+			m_Client.Start(m_Settings);
+		} catch (...) {
+			Disable();
+			return false;
+		}
+		if (!SetTimer(m_Overlay, 1, 80, nullptr) || !m_pApp->SetAudioCallback(Audio, this)) {
+			Disable();
+			return false;
+		}
+		m_Enabled = true;
+		TVTest::PanelItemSetInfo panel{};
+		panel.Size = sizeof(panel);
+		panel.Mask = TVTest::PANEL_ITEM_SET_INFO_MASK_STATE;
+		panel.StateMask = panel.State = TVTest::PANEL_ITEM_STATE_ENABLED | TVTest::PANEL_ITEM_STATE_ACTIVE;
+		m_pApp->SetPanelItem(&panel);
+		return true;
+	}
+
+	static LRESULT CALLBACK Audio(short *data, DWORD frames, int channels, void *context)
+	{
+		static_cast<WhisperCaption *>(context)->m_Client.Push(data, frames, channels);
+		return 0;
+	}
+
+	static LRESULT CALLBACK Event(TVTest::EventCode event, LPARAM param, LPARAM, void *context)
+	{
+		auto &self = *static_cast<WhisperCaption *>(context);
+		switch (event) {
+		case TVTest::EVENT_PLUGINENABLE:
+			if (param)
+				return self.m_Enabled || self.Enable();
+			self.Disable();
+			return TRUE;
+		case TVTest::EVENT_DRIVERCHANGE:
+		case TVTest::EVENT_CHANNELCHANGE:
+		case TVTest::EVENT_SERVICECHANGE:
+		case TVTest::EVENT_AUDIOSTREAMCHANGE:
+		case TVTest::EVENT_RESET:
+			if (self.m_Enabled)
+				self.m_Client.Reset();
+			break;
+		case TVTest::EVENT_PANELITEM_NOTIFY:
+			if (reinterpret_cast<TVTest::PanelItemEventInfo *>(param)->Event == TVTest::PANEL_ITEM_EVENT_CREATE) {
+				auto &item = *reinterpret_cast<TVTest::PanelItemCreateEventInfo *>(param);
+				const RECT &r = item.ItemRect;
+				item.hwndItem = CreateWindowExW(0, WindowClass, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+					r.left, r.top, r.right - r.left, r.bottom - r.top, item.hwndParent, nullptr, g_hinstDLL, &self);
+				return item.hwndItem != nullptr;
+			}
+			break;
+		}
+		return FALSE;
+	}
+
+	void CreatePanel(HWND hwnd)
+	{
+		m_Panel = hwnd;
+		m_PanelFont = CreateFontW(-MulDiv(10, GetDpiForWindow(hwnd), 72), 0, 0, 0, FW_NORMAL,
+			FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, DEFAULT_QUALITY, 0, L"Yu Gothic UI");
+		auto control = [&](int id, LPCWSTR cls, LPCWSTR label, DWORD style) {
+			HWND child = CreateWindowExW(0, cls, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
+				hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_hinstDLL, nullptr);
+			SendMessage(child, WM_SETFONT, reinterpret_cast<WPARAM>(m_PanelFont), FALSE);
+		};
+		control(Status, L"STATIC", L"", SS_CENTERIMAGE);
+		control(History, L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
+		control(Partial, L"STATIC", L"", SS_NOPREFIX);
+		control(Overlay, L"BUTTON", L"字幕", BS_AUTOCHECKBOX | WS_TABSTOP);
+		control(Save, L"BUTTON", L"保存", WS_TABSTOP);
+		control(Clear, L"BUTTON", L"クリア", WS_TABSTOP);
+		CheckDlgButton(hwnd, Overlay, m_Show ? BST_CHECKED : BST_UNCHECKED);
+		RefreshPanel();
+	}
+
+	void RefreshPanel()
+	{
+		if (!m_Panel)
+			return;
+		SetDlgItemTextW(m_Panel, Status, m_Enabled ? m_Text.Status.c_str() : L"WhisperCaption 停止中");
+		SetDlgItemTextW(m_Panel, Partial, m_Text.Partial.c_str());
+		EnableWindow(GetDlgItem(m_Panel, Save), !m_Text.Cues.empty());
+		EnableWindow(GetDlgItem(m_Panel, Clear), m_Enabled);
+		HWND edit = GetDlgItem(m_Panel, History);
+		DWORD start, end;
+		SendMessage(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+		if (GetFocus() != edit || start == end || m_Text.History.empty()) {
+			SetWindowTextW(edit, m_Text.History.c_str());
+			SendMessage(edit, EM_SETSEL, GetWindowTextLengthW(edit), -1);
+			SendMessage(edit, EM_SCROLLCARET, 0, 0);
+		}
+	}
+
+	static BOOL CALLBACK FindVideo(HWND child, LPARAM result)
+	{
+		wchar_t name[128];
+		if (IsWindowVisible(child) && GetClassNameW(child, name, 128) && !wcscmp(name, L"TVTest Video Container")) {
+			*reinterpret_cast<HWND *>(result) = child;
+			return FALSE;
+		}
+		return TRUE;
+	}
+
+	void Update()
+	{
+		Transcript next;
+		if (m_Client.Poll(next)) {
+			if (next.Last != m_Text.Last || next.Partial != m_Text.Partial) {
+				m_Expires = GetTickCount64() + 5000;
+				InvalidateRect(m_Overlay, nullptr, FALSE);
+			}
+			m_Text = std::move(next);
+			RefreshPanel();
+		}
+		if (!m_Show || GetTickCount64() >= m_Expires || (m_Text.Last.empty() && m_Text.Partial.empty())) {
+			ShowWindow(m_Overlay, SW_HIDE);
+			return;
+		}
+		if (!IsWindowVisible(m_Video)) {
+			m_Video = nullptr;
+			EnumChildWindows(m_pApp->GetAppWindow(), FindVideo, reinterpret_cast<LPARAM>(&m_Video));
+			if (!m_Video) {
+				EnumThreadWindows(GetCurrentThreadId(), [](HWND top, LPARAM result) -> BOOL {
+					EnumChildWindows(top, FindVideo, result);
+					return !*reinterpret_cast<HWND *>(result);
+				}, reinterpret_cast<LPARAM>(&m_Video));
+			}
+		}
+		RECT r;
+		HWND root = GetAncestor(m_Video, GA_ROOT);
+		if (!root || IsIconic(root) || !GetWindowRect(m_Video, &r) || IsRectEmpty(&r)) {
+			ShowWindow(m_Overlay, SW_HIDE);
+			return;
+		}
+		// Keep the main window as owner. The fullscreen window is temporary.
+		if (root == GetForegroundWindow() && GetWindow(root, GW_HWNDPREV) != m_Overlay)
+			SetWindowPos(m_Overlay, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+		const int height = r.bottom - r.top;
+		const int size = std::clamp(height / 22, 12, 80);
+		if (size != m_FontSize) {
+			if (m_Font)
+				DeleteObject(m_Font);
+			m_Font = CreateFontW(-size, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+				0, 0, ANTIALIASED_QUALITY, 0, L"Yu Gothic UI");
+			m_FontSize = size;
+		}
+		const int margin = (r.right - r.left) / 20;
+		SetWindowPos(m_Overlay, nullptr, r.left + margin, r.bottom - height / 12 - size * 3,
+			r.right - r.left - margin * 2, size * 3, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+	}
+
+	void Paint(HWND hwnd)
+	{
+		PAINTSTRUCT ps;
+		HDC dc = BeginPaint(hwnd, &ps);
+		RECT r;
+		GetClientRect(hwnd, &r);
+		FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+		auto old = SelectObject(dc, m_Font);
+		SetBkMode(dc, TRANSPARENT);
+		const int mid = r.bottom / 2;
+		auto line = [&](const std::wstring &text, int y, COLORREF color) {
+			RECT area{6, y, r.right - 6, y + mid};
+			SetTextColor(dc, color);
+			DrawTextW(dc, text.c_str(), -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		};
+		const int width = std::max(1L, (r.right - 12) / std::max(1, m_FontSize));
+		auto tail = [width](const std::wstring &text) {
+			return text.substr(text.size() > size_t(width) ? text.size() - width : 0);
+		};
+		if (m_Text.Partial.empty() && m_Text.Last.size() > size_t(width)) {
+			line(tail(m_Text.Last.substr(0, m_Text.Last.size() - width)), 0, RGB(255, 255, 255));
+			line(tail(m_Text.Last), mid, RGB(255, 255, 255));
+		} else {
+			line(tail(m_Text.Last), m_Text.Partial.empty() ? mid / 2 : 0, RGB(255, 255, 255));
+			line(tail(m_Text.Partial), mid, RGB(255, 226, 120));
+		}
+		SelectObject(dc, old);
+		EndPaint(hwnd, &ps);
+	}
+
+	static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+	{
+		auto self = reinterpret_cast<WhisperCaption *>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+		if (msg == WM_NCCREATE) {
+			self = static_cast<WhisperCaption *>(reinterpret_cast<CREATESTRUCT *>(lp)->lpCreateParams);
+			SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+		}
+		if (!self)
+			return DefWindowProc(hwnd, msg, wp, lp);
+		if (msg == WM_CREATE && (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_CHILD))
+			self->CreatePanel(hwnd);
+		if (hwnd == self->m_Panel) {
+			switch (msg) {
+			case WM_SIZE: {
+				int w = LOWORD(lp), h = HIWORD(lp);
+				int row = MulDiv(26, GetDpiForWindow(hwnd), 96);
+				MoveWindow(GetDlgItem(hwnd, Status), 4, 0, w - 8, row, TRUE);
+				MoveWindow(GetDlgItem(hwnd, History), 0, row, w, std::max(0, h - 4 * row), TRUE);
+				MoveWindow(GetDlgItem(hwnd, Partial), 4, h - 3 * row, w - 8, 2 * row, TRUE);
+				for (int i = 0; i < 3; ++i)
+					MoveWindow(GetDlgItem(hwnd, Overlay + i), i * w / 3, h - row, w / 3, row, TRUE);
+				return 0;
+			}
+			case WM_COMMAND:
+				switch (LOWORD(wp)) {
+				case History:
+					if (HIWORD(wp) == EN_KILLFOCUS)
+						self->RefreshPanel();
+					break;
+				case Overlay:
+					self->m_Show = IsDlgButtonChecked(hwnd, Overlay) == BST_CHECKED;
+					break;
+				case Save:
+					SaveTranscript(hwnd, self->m_Text);
+					break;
+				case Clear:
+					self->m_Client.Reset();
+					break;
+				}
+				return 0;
+			case WM_NCDESTROY:
+				DeleteObject(self->m_PanelFont);
+				self->m_PanelFont = nullptr;
+				self->m_Panel = nullptr;
+				break;
+			}
+		} else {
+			switch (msg) {
+			case WM_TIMER: self->Update(); return 0;
+			case WM_PAINT: self->Paint(hwnd); return 0;
+			case WM_ERASEBKGND: return 1;
+			case WM_NCHITTEST: return HTTRANSPARENT;
+			case WM_NCDESTROY: self->m_Overlay = nullptr; break;
+			}
+		}
+		return DefWindowProc(hwnd, msg, wp, lp);
+	}
+};
+}
+
+TVTest::CTVTestPlugin *CreatePluginClass()
+{
+	return new WhisperCaption;
+}

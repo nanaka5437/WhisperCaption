@@ -1,0 +1,126 @@
+# WhisperCaption
+
+TVTest の再生音声を [whisper.cpp](https://github.com/ggml-org/whisper.cpp) でプラグイン内で文字起こしし、文字起こしパネルと映像上の字幕に表示する TVTest プラグインです。外部サーバーや Python は不要です。対応するのは Windows 10/11 の 64 ビット版 TVTest です。
+
+## 必要なもの
+
+- Visual Studio 2022 以降（C++ デスクトップ開発）。CMake と Ninja は Visual Studio に同梱のものを使えます
+- NVIDIA GPU で動かす場合は CUDA Toolkit 12.x 以降（11.x では現在の ggml をコンパイルできません）
+- **Windows 空間オーディオを使う場合は TVTest 本体に [nanamitm/TVTest#63](https://github.com/nanamitm/TVTest/pull/63) の修正が必要です。** 修正がないと、プラグインを有効にしている間 TVTest の音が出なくなります
+
+## ビルド
+
+whisper.cpp は git submodule です。クローンしたら次を実行します。
+
+```bat
+git submodule update --init
+```
+
+Visual Studio の **x64 Native Tools コマンドプロンプト**で実行します。
+
+```bat
+rem CPU のみ
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+
+rem NVIDIA GPU (CUDA)。ARCHITECTURES は GPU に合わせる (RTX 30 系 / RTX A4000 は 86、RTX 40 系は 89)
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build
+```
+
+- CUDA 12.9 と Visual Studio 2026 の組み合わせでは、MSVC 14.44 ツールセットでコマンドプロンプトを開きます（`vcvars64.bat -vcvars_ver=14.44`）。CUDA 12.x は最新の MSVC に対応していないためです
+- NVIDIA 以外の GPU では `-DGGML_VULKAN=ON` を使います（Vulkan SDK が必要です。動作は未確認です）
+- 別の場所にある whisper.cpp を使う場合は `-DWHISPER_CPP_DIR=...` を指定します
+
+ビルドが終わると、`build\Plugins\` が TVTest の Plugins フォルダーと同じ構成になります。
+
+```
+build\Plugins\
+  WhisperCaption.tvtp
+  WhisperCaption\
+    whisper.dll, ggml.dll, ggml-base.dll, ggml-cpu.dll (, ggml-cuda.dll)
+```
+
+## インストール
+
+1. TVTest を終了し、`build\Plugins\` の中身を TVTest の `Plugins\` フォルダーにコピーします。
+2. モデルを `Plugins\WhisperCaption\` に置きます。既定は `ggml-large-v3-turbo-q5_0.bin` です。whisper.cpp の `models\download-ggml-model.cmd` で取得できます。
+
+| 環境 | モデル |
+|---|---|
+| GPU（CUDA） | `large-v3-turbo-q5_0`（既定）、`large-v3-turbo` |
+| CPU のみ | `small` または `medium`（`base` 以下は日本語の精度が不足します） |
+
+CUDA 版は、CUDA ランタイム（`cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`）を環境変数 `CUDA_PATH` と `CUDA_PATH_V*` が指す `bin` フォルダーから読み込みます。CUDA Toolkit を入れたあとは TVTest を起動し直してください。Toolkit のない PC では、これらの DLL を `Plugins\WhisperCaption\` にコピーします。
+
+## 使い方
+
+TVTest のプラグインメニューで WhisperCaption を有効にし、パネルの「文字起こし」を開きます。状態欄が「モデル読み込み中」から「認識中」に変わると認識が始まります。プラグインを無効にすると認識が止まり、モデルが解放されます。パネルを閉じるだけでは止まりません。
+
+「字幕」で映像上の表示を切り替えます。白が確定した文、黄色が修正される可能性のある途中結果です。パネルの履歴は選択して Ctrl+C でコピーできます。「保存」で TXT、SRT、WebVTT のいずれかを選びます。UTF-8 で保存し、途中結果は含みません。時刻は認識セッション開始からの経過時間で、放送時刻や録画ファイルの PTS とは異なります。
+
+**履歴はセッション単位です。** 「クリア」、選局、サービス・音声ストリームの変更、リセット、無効化で消去されます。必要な内容は事前に保存してください。
+
+## 設定
+
+プラグインと同じ場所に `WhisperCaption.ini` を作成し、TVTest を再起動します。すべて省略できます。
+
+```ini
+[Settings]
+; モデルのファイル名。相対パスは Directory からの位置
+Model=ggml-large-v3-turbo-q5_0.bin
+; whisper.dll とモデルのあるフォルダー。既定はプラグインと同じ場所の WhisperCaption
+;Directory=D:\whisper
+; 認識する言語。auto で自動判定
+Language=ja
+; 推論スレッド数。既定は論理コア数の半分（最大 8）
+;Threads=4
+; GPU を使うか（GPU 対応でビルドした DLL のみ有効）
+Gpu=1
+; 推論の間隔 (ms)。短いほど途中結果が速く出ますが負荷が上がります
+StepMs=1500
+; 発話の区切りがなくても確定する長さ (ms)
+LengthMs=10000
+; 無音とみなす音量 (RMS × 10000)。BGM で誤認識が多いときは上げます
+SilenceLevel=100
+; 字幕の初期状態
+Overlay=1
+```
+
+## 仕組みと注意点
+
+- TVTest の SetAudioCallback から受け取った 16 bit PCM を全チャンネル平均でモノラル化します（空間オーディオでは 22.2ch の 24 チャンネルもそのまま受け取ります）。音声スレッドは 10 秒分のバッファに書き込むだけで、認識を待ちません。二重音声が混在するときは TVTest 側で音声を選択してください。
+- ワーカースレッドがローパスフィルターを通して 16 kHz に変換し、`StepMs` ごとに、伸びていく音声ウィンドウを `whisper_full()` で認識します（whisper.cpp の `examples/stream` と同じ方式）。末尾 0.7 秒が静かになるか、`LengthMs` に達すると確定し、末尾 0.2 秒を残して次のウィンドウを始めます。
+- ウィンドウ全体が `SilenceLevel` 未満のときは推論しません。`no_speech` 確率の高い区間と非音声トークンは除外します。それでも BGM などで「ご視聴ありがとうございました」のような誤出力が出ることがあります。
+- 選局や無効化のときは、実行中の推論を abort コールバックで中断します。
+- 推論が音声に追いつかないと、10 秒を超えた古い音声を破棄します。状態が続く場合は、より小さいモデル、GPU、または大きい `StepMs` を使ってください。
+- 字幕は TVTest の内部ウィンドウクラス名 `TVTest Video Container` を使って位置を合わせます。派生版や特殊なレンダラーで表示できない場合はパネルで確認してください。
+
+## 結合テスト
+
+テスト用ホスト（`tests\Host.cpp`）がプラグインを読み込み、whisper.cpp の `samples\jfk.wav` を 48 kHz ステレオに変換して 100 ms ずつ実時間で流します。次の点を検査します。
+
+- モデルの読み込み
+- 途中結果と確定結果
+- 履歴のタイムスタンプ
+- 選局による履歴の消去と再認識
+- 無効化と終了処理
+
+チューナーは使いません。モデルを指定して構成すると ctest で実行できます。
+
+```bat
+cmake -B build -DWHISPERCAPTION_TEST_MODEL=D:\models\ggml-tiny.bin
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+テストは `build\test\` に Plugins と同じ構成を作って実行するので、`build\Plugins\` は変更しません。
+
+## ファイル構成
+
+| パス | 内容 |
+|---|---|
+| `src\` | プラグイン本体（`WhisperCaption.cpp`）と認識処理（`Recognizer.cpp/.h`） |
+| `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanamitm/TVTest](https://github.com/nanamitm/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
+| `third_party\whisper.cpp` | whisper.cpp（git submodule、MIT ライセンス） |
+| `tests\` | 結合テスト用ホストと ctest 用スクリプト |
