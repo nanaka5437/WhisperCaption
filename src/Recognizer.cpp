@@ -246,7 +246,7 @@ void Recognizer::StopTranslator()
 {
 	{
 		std::lock_guard lock(m_Mutex);
-		m_Translating = false; // From now on captions are published as they are.
+		// Keep queueing behind the in-flight caption until the translator exits.
 		m_TranslatorStop = true;
 		m_Queued.notify_one();
 	}
@@ -254,6 +254,7 @@ void Recognizer::StopTranslator()
 	if (m_Translator.joinable())
 		m_Translator.join();
 	std::lock_guard lock(m_Mutex);
+	m_Translating = false;
 	while (!m_Pending.empty()) {
 		Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
 		m_Pending.pop_front();
@@ -569,7 +570,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			commit = false;
 
 		std::wstring language;
-		if (commit && translating && settings.Translation.TranslateGemma) {
+		// Translation may be enabled while whisper_full is running.
+		if (commit && settings.Translation.TranslateGemma) {
 			// Use the language of this window, including when Language=auto.
 			if (const auto code = whisper_lang_str(whisper_full_lang_id(ctx)))
 				language = Widen(code);

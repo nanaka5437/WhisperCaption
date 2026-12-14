@@ -1,5 +1,7 @@
 """Run with python tests/translation.py build [--failure] [--both] [--gemma] [--launch] after a model-enabled build.
 
+Use --cancel --gemma alone to switch translation off during a slow request.
+
 --launch lets the plugin start this script as its llama-server (--serve mode), and
 checks the command line it gets and that the server is gone when the plugin stops.
 With --failure as well, the server exits at once, and the captions stay untranslated.
@@ -20,6 +22,7 @@ failure = "--failure" in sys.argv
 both = "--both" in sys.argv
 gemma = "--gemma" in sys.argv
 launch = "--launch" in sys.argv
+cancel = "--cancel" in sys.argv
 LOG = "WHISPERCAPTION_MOCK_LOG"
 
 
@@ -52,6 +55,8 @@ def handler(record, started=0.0):
             else:
                 assert "into ja" in text and "chat_template_kwargs" not in body
             record(text)
+            if cancel:
+                time.sleep(4)
             translated = "翻訳テスト mock-result" if "country" in text else "翻訳テスト"
             reply = {"choices": [{"message": {"content": translated}}]}
             self.reply(200, b"{}" if failure else json.dumps(reply).encode())
@@ -118,12 +123,17 @@ def main():
             settings += f"TranslationPort={port}\n"
         (work / "WhisperCaption.ini").write_text(settings, encoding="utf-16")
         result = subprocess.run([build / "WhisperCaptionTestHost.exe", wav,
-                                 "country" if failure else "mock-result", "mock"], cwd=work, env=env,
+                                 "country" if failure else "mock-result", "mock-cancel" if cancel else "mock"],
+                                cwd=work, env=env,
                                 stderr=subprocess.PIPE, timeout=1200)
         sys.stderr.buffer.write(result.stderr)
         if server:
             server.shutdown()
         result.check_returncode()
+        if cancel:
+            assert sources and "翻訳テスト".encode() not in result.stderr
+            assert sources[0].split("\n\n")[-1].encode() in result.stderr
+            return
         if launch:
             entries = [json.loads(line) for line in log.read_text(encoding="utf8").splitlines()]
             argv = entries[0]["argv"]
