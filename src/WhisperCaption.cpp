@@ -129,6 +129,7 @@ public:
 			UnregisterClassW(WindowClass, g_hinstDLL);
 			return false;
 		}
+		ShowPanel(false); // Until the plugin is enabled.
 		return true;
 	}
 
@@ -267,12 +268,19 @@ private:
 			return false;
 		}
 		m_Enabled = true;
+		return true;
+	}
+
+	// The panel tab is shown only while the plugin is enabled. Showing it also
+	// brings it to the front.
+	void ShowPanel(bool show)
+	{
 		TVTest::PanelItemSetInfo panel{};
 		panel.Size = sizeof(panel);
 		panel.Mask = TVTest::PANEL_ITEM_SET_INFO_MASK_STATE;
-		panel.StateMask = panel.State = TVTest::PANEL_ITEM_STATE_ENABLED | TVTest::PANEL_ITEM_STATE_ACTIVE;
+		panel.StateMask = TVTest::PANEL_ITEM_STATE_ENABLED | (show ? TVTest::PANEL_ITEM_STATE_ACTIVE : 0);
+		panel.State = show ? panel.StateMask : 0;
 		m_pApp->SetPanelItem(&panel);
-		return true;
 	}
 
 	static LRESULT CALLBACK Audio(short *data, DWORD frames, int channels, void *context)
@@ -285,11 +293,15 @@ private:
 	{
 		auto &self = *static_cast<WhisperCaption *>(context);
 		switch (event) {
-		case TVTest::EVENT_PLUGINENABLE:
+		case TVTest::EVENT_PLUGINENABLE: {
+			bool ok = true;
 			if (param)
-				return self.m_Enabled || self.Enable();
-			self.Disable();
-			return TRUE;
+				ok = self.m_Enabled || self.Enable();
+			else
+				self.Disable();
+			self.ShowPanel(self.m_Enabled);
+			return ok;
+		}
 		case TVTest::EVENT_DRIVERCHANGE:
 		case TVTest::EVENT_CHANNELCHANGE:
 		case TVTest::EVENT_SERVICECHANGE:

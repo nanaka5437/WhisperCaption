@@ -18,6 +18,7 @@ using namespace TVTest;
 static EventCallbackFunc Event;
 static AudioCallbackFunc Audio;
 static void *EventData, *AudioData;
+static int PanelShown = -1; // Last PANEL_ITEM_STATE_ENABLED set by the plugin, -1 if never set
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAILED: %s (line %d)\n", #x, __LINE__); exit(1); } } while (0)
 
@@ -26,6 +27,10 @@ static LRESULT CALLBACK Callback(PluginParam *, MessageCode message, LPARAM fn, 
 	if (message == MESSAGE_SETEVENTCALLBACK) {
 		Event = reinterpret_cast<EventCallbackFunc>(fn);
 		EventData = reinterpret_cast<void *>(data);
+	} else if (message == MESSAGE_SETPANELITEM) {
+		auto &info = *reinterpret_cast<const PanelItemSetInfo *>(fn);
+		if ((info.Mask & PANEL_ITEM_SET_INFO_MASK_STATE) && (info.StateMask & PANEL_ITEM_STATE_ENABLED))
+			PanelShown = (info.State & PANEL_ITEM_STATE_ENABLED) != 0;
 	} else if (message == MESSAGE_SETAUDIOCALLBACK) {
 		Audio = reinterpret_cast<AudioCallbackFunc>(fn);
 		AudioData = reinterpret_cast<void *>(data);
@@ -96,7 +101,9 @@ int main(int argc, char **argv)
 		PluginParam param{};
 		param.Callback = Callback;
 		param.hwndApp = CreateWindowW(L"STATIC", nullptr, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
-		CHECK(param.hwndApp && init && finish && init(&param) && finish());
+		CHECK(param.hwndApp && init && finish && init(&param));
+		CHECK(PanelShown == 0); // The panel is hidden until the plugin is enabled.
+		CHECK(finish());
 		DestroyWindow(param.hwndApp);
 		FreeLibrary(dll);
 		fprintf(stderr, "PASSED\n");
@@ -141,7 +148,9 @@ int main(int argc, char **argv)
 	panel.ItemRect = {0, 0, 500, 300};
 	panel.hwndParent = param.hwndApp;
 	CHECK(Event(EVENT_PANELITEM_NOTIFY, reinterpret_cast<LPARAM>(&panel), 0, EventData));
+	CHECK(PanelShown == 0);
 	CHECK(Event(EVENT_PLUGINENABLE, TRUE, 0, EventData) && Audio);
+	CHECK(PanelShown == 1);
 
 	// Wait for the model to load.
 	for (int i = 0; i < 600 && Text(panel.hwndItem, 101) != L"認識中"; ++i)
@@ -218,6 +227,7 @@ int main(int argc, char **argv)
 	fprintf(stderr, "resume ok\n");
 
 	CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
+	CHECK(PanelShown == 0);
 	CHECK(finish());
 	fprintf(stderr, "finalized\n");
 	DestroyWindow(param.hwndApp);
