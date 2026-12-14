@@ -35,6 +35,7 @@ add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
 add_library(WhisperCaption SHARED
     src/WhisperCaption.cpp
     src/WhisperCaption.rc
+    src/CaptionTiming.h
     src/Translator.cpp
     src/Recognizer.cpp
     src/Recognizer.h
@@ -78,6 +79,7 @@ add_custom_command(TARGET WhisperCaption POST_BUILD
 # plugin's audio callback and checks the transcript.
 if(WHISPERCAPTION_BUILD_TESTS)
     add_executable(WhisperCaptionTestHost tests/Host.cpp)
+    target_compile_features(WhisperCaptionTestHost PRIVATE cxx_std_20)
     target_include_directories(WhisperCaptionTestHost PRIVATE sdk src)
     target_compile_definitions(WhisperCaptionTestHost PRIVATE UNICODE _UNICODE)
     target_compile_options(WhisperCaptionTestHost PRIVATE /utf-8)

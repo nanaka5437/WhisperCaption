@@ -5,7 +5,7 @@
 
 LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
 
-IDD_SETTINGS DIALOGEX 0, 0, 280, 330
+IDD_SETTINGS DIALOGEX 0, 0, 280, 349
 STYLE DS_MODALFRAME | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "WhisperCaption の設定"
 FONT 9, "MS Shell Dlg", 0, 0, 0x1
@@ -40,7 +40,7 @@ BEGIN
     GROUPBOX        "表示", IDC_STATIC, 7, 200, 266, 28
     AUTOCHECKBOX    "TVTest の起動時に字幕を表示する", IDC_OVERLAY, 14, 213, 250, 10, WS_TABSTOP
 
-    GROUPBOX        "翻訳 (llama-server)", IDC_STATIC, 7, 233, 266, 69
+    GROUPBOX        "翻訳 (llama-server)", IDC_STATIC, 7, 233, 266, 88
     AUTOCHECKBOX    "確定した文を翻訳する", IDC_TRANSLATE, 14, 245, 110, 10, WS_TABSTOP
     AUTOCHECKBOX    "原文も併記する", IDC_BOTH, 140, 245, 120, 10, WS_TABSTOP
     LTEXT           "127.0.0.1 ポート:", IDC_STATIC, 14, 263, 68, 8
@@ -50,9 +50,13 @@ BEGIN
     LTEXT           "モデル名 (--alias):", IDC_STATIC, 14, 282, 72, 8
     EDITTEXT        IDC_ALIAS, 86, 280, 180, 14, ES_AUTOHSCROLL
 
-    PUSHBUTTON      "既定値に戻す", IDC_DEFAULTS, 7, 309, 60, 14
-    DEFPUSHBUTTON   "OK", IDOK, 169, 309, 50, 14
-    PUSHBUTTON      "キャンセル", IDCANCEL, 223, 309, 50, 14
+    AUTOCHECKBOX    "TranslateGemma 専用", IDC_GEMMA, 14, 301, 105, 10, WS_TABSTOP
+    LTEXT           "最低表示 (ms):", IDC_STATIC, 130, 301, 72, 8
+    EDITTEXT        IDC_MINIMUM, 206, 299, 60, 14, ES_NUMBER | ES_AUTOHSCROLL
+
+    PUSHBUTTON      "既定値に戻す", IDC_DEFAULTS, 7, 328, 60, 14
+    DEFPUSHBUTTON   "OK", IDOK, 169, 328, 50, 14
+    PUSHBUTTON      "キャンセル", IDCANCEL, 223, 328, 50, 14
 END
 
 // A message box shown with MsgShowDialog(), so that it follows TVTest's dark mode.

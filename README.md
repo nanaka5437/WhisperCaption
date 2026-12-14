@@ -83,6 +83,22 @@ TVTest のプラグインメニューで WhisperCaption を有効にし、パネ
 
 接続失敗、タイムアウト（10 秒）、応答形式の不備がある場合は「翻訳失敗（原文）」と表示し、その文は原文で残します。処理待ちが 4 件を超えると古い分は原文で残します。接続先は `127.0.0.1` 固定で認証には対応していません。専用の入力テンプレートが必要なモデルは、サーバー側で調整が必要な場合があります。
 
+### TranslateGemma を使う場合
+
+[TranslateGemma 4B の GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) と llama-server b13171 で確認しています。サーバーは GGUF 内蔵テンプレートを使います。以前の英日固定の `--chat-template-file` は外してください。
+
+```bat
+llama-server.exe -m "D:\models\translategemma-4b-it-Q4_K_M.gguf" --jinja --alias local --host 127.0.0.1 --port 18081 -c 2048 -np 1 -ngl 99
+```
+
+設定例では「確定した文を翻訳する」と「TranslateGemma 専用」を両方オンにし、ポートを `18081` にします。原文をそのまま送り、`chat_template_kwargs` で翻訳元と翻訳先を指定します。翻訳元には Whisper の認識言語（`auto` のときはその区間の判定結果）を使います。英語の番組では `en` 固定がおすすめです。
+
+### 翻訳時の区切りと表示時間
+
+翻訳時は末尾約 0.7 秒（推論間隔が 1 秒未満の場合は約 0.95 秒）の音量を調べ、文末記号のない発話や「...」で終わる発話は約 1.1 秒分を調べます。同じ認識区間の途中で分割された文はつなげて訳します。推論間隔が 1 秒以下で長さ上限に達した時点でまだ発話中の場合、語尾を拾うためもう 1 回だけ推論を待ちます。それ以上話し続けた場合は途中でも確定します。
+
+「最低表示 (ms)」は映像上の翻訳字幕が次の字幕に切り替わるまでの時間です。既定は 1800 ms、0 で待ち時間なしです。表示待ちが 4 件を超えると古い分を飛ばします。履歴と保存用字幕は表示待ちの影響を受けません。一時停止・選局・字幕オフで表示待ちを破棄します。
+
 ## 設定
 
 TVTest の設定の「プラグイン」で WhisperCaption を選び、「設定...」を押すと設定ダイアログが開きます。モデル（フォルダー内の `.bin` を一覧表示）、言語、スレッド数、GPU の使用、推論の間隔、確定する長さ、無音とみなす音量、起動時の字幕表示を変更でき、OK で ini に保存されます。範囲外の値は保存されず、入力欄に理由が表示されます。
@@ -115,6 +131,10 @@ SilenceLevel=100
 Overlay=1
 ; ローカル翻訳 (1 で有効)
 Translate=0
+; TranslateGemma 専用モード
+TranslateGemma=0
+; 映像上の翻訳字幕の最低表示時間 (0～5000 ms)
+MinimumCaptionMs=1800
 TranslationPort=8080
 TranslationModel=local
 TargetLanguage=ja
@@ -166,6 +186,7 @@ ctest --test-dir build --output-on-failure
 python tests/translation.py build
 python tests/translation.py build --both
 python tests/translation.py build --failure
+python tests/translation.py build --gemma --both
 ```
 
 ## ファイル構成

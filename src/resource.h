@@ -24,5 +24,7 @@
 #define IDC_TARGET            1015
 #define IDC_ALIAS             1016
 #define IDC_BOTH              1017
+#define IDC_GEMMA             1018
+#define IDC_MINIMUM           1019
 #define IDC_MESSAGE_ICON      1020
 #define IDC_MESSAGE_TEXT      1021

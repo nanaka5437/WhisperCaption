@@ -8,6 +8,7 @@
 #include <iterator>
 #include "Recognizer.h"
 #include "Settings.h"
+#include "CaptionTiming.h"
 #include "resource.h"
 #define TVTEST_PLUGIN_CLASS_IMPLEMENT
 #pragma warning(push)
@@ -91,6 +92,9 @@ class WhisperCaption final : public TVTest::CTVTestPlugin {
 	Transcript m_Text;
 	HWND m_Panel = nullptr, m_Overlay = nullptr, m_Video = nullptr;
 	bool m_Translating = false;
+	int m_MinimumMs = 0;
+	CaptionTiming::Display m_Display;
+	std::wstring m_Caption;
 	bool m_Enabled = false, m_Show = true, m_Paused = false;
 	RecognizerSettings m_Settings;
 	PluginSettings m_Stored;  // As in the ini
@@ -220,9 +224,12 @@ private:
 		m_Client.Stop();
 		m_Paused = false;
 		m_Text = {};
+		m_Display = {};
+		m_Caption.clear();
 		m_Expires = 0;
 		try {
 			m_Translating = m_Settings.Translation.Enabled;
+			m_MinimumMs = m_Settings.Translation.MinimumMs;
 			m_Client.Start(m_Settings);
 		} catch (...) {
 			m_Text.Status = L"認識を開始できませんでした";
@@ -244,6 +251,8 @@ private:
 			DeleteObject(m_Font);
 		m_Font = nullptr;
 		m_FontSize = 0;
+		m_Display = {};
+		m_Caption.clear();
 		m_Expires = 0;
 		m_Text = {};
 		UpdatePauseCommand();
@@ -259,6 +268,7 @@ private:
 		SetLayeredWindowAttributes(m_Overlay, 0, 220, LWA_ALPHA);
 		try {
 			m_Translating = m_Settings.Translation.Enabled;
+			m_MinimumMs = m_Settings.Translation.MinimumMs;
 			m_Client.Start(m_Settings);
 		} catch (...) {
 			Disable();
@@ -582,15 +592,30 @@ private:
 	{
 		Transcript next;
 		if (m_Client.Poll(next)) {
-			if (next.Last != m_Text.Last || next.Cues.size() != m_Text.Cues.size()
-					|| (!m_Translating && next.Partial != m_Text.Partial)) {
+			if (next.Session != m_Text.Session || next.OverlayStart != m_Text.OverlayStart) {
+				m_Display = {next.OverlayStart};
+				m_Caption.clear();
+			}
+			if (!m_Translating && (next.Last != m_Text.Last || next.Partial != m_Text.Partial)) {
+				m_Caption = next.Last;
 				m_Expires = GetTickCount64() + 5000;
 				InvalidateRect(m_Overlay, nullptr, FALSE);
 			}
 			m_Text = std::move(next);
 			RefreshPanel();
 		}
-		if (!m_Show || GetTickCount64() >= m_Expires || (m_Text.Last.empty() && (m_Translating || m_Text.Partial.empty()))) {
+		const auto now = GetTickCount64();
+		if (m_Translating) {
+			if (!m_Show || m_Paused) {
+				m_Display = {m_Text.Cues.size()};
+				m_Caption.clear();
+			} else if (m_Display.Advance(m_Text.Cues.size(), now, m_MinimumMs)) {
+				m_Caption = m_Text.Cues[m_Display.Next - 1].Text;
+				m_Expires = now + 5000;
+				InvalidateRect(m_Overlay, nullptr, FALSE);
+			}
+		}
+		if (!m_Show || now >= m_Expires || (m_Caption.empty() && (m_Translating || m_Text.Partial.empty()))) {
 			ShowWindow(m_Overlay, SW_HIDE);
 			return;
 		}
@@ -623,9 +648,23 @@ private:
 			m_FontSize = size;
 		}
 		const int margin = (r.right - r.left) / 20;
-		SetWindowPos(m_Overlay, nullptr, r.left + margin, r.bottom - height / 12 - size * 3,
-			r.right - r.left - margin * 2, size * 3, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+		const int width = r.right - r.left - margin * 2;
+		int captionHeight = size * 3;
+		if (m_Translating) {
+			// Joined sentences can span several lines, especially with the source above.
+			RECT area{0, 0, std::max(1, width - 12), 0};
+			HDC dc = GetDC(m_Overlay);
+			auto old = SelectObject(dc, m_Font);
+			DrawTextW(dc, m_Caption.c_str(), -1, &area, CaptionFormat | DT_CALCRECT);
+			SelectObject(dc, old);
+			ReleaseDC(m_Overlay, dc);
+			captionHeight = std::min(height * 5 / 6, std::max(captionHeight, int(area.bottom) + 8));
+		}
+		SetWindowPos(m_Overlay, nullptr, r.left + margin, r.bottom - height / 12 - captionHeight,
+			width, captionHeight, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
 	}
+
+	static constexpr UINT CaptionFormat = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX;
 
 	void Paint(HWND hwnd)
 	{
@@ -636,6 +675,18 @@ private:
 		FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
 		auto old = SelectObject(dc, m_Font);
 		SetBkMode(dc, TRANSPARENT);
+		if (m_Translating) {
+			RECT area{6, 0, r.right - 6, 0};
+			DrawTextW(dc, m_Caption.c_str(), -1, &area, CaptionFormat | DT_CALCRECT);
+			area.top = std::max(0L, (r.bottom - area.bottom) / 2);
+			area.right = r.right - 6;
+			area.bottom = r.bottom;
+			SetTextColor(dc, RGB(255, 255, 255));
+			DrawTextW(dc, m_Caption.c_str(), -1, &area, CaptionFormat);
+			SelectObject(dc, old);
+			EndPaint(hwnd, &ps);
+			return;
+		}
 		const int mid = r.bottom / 2;
 		auto line = [&](const std::wstring &text, int y, COLORREF color) {
 			RECT area{6, y, r.right - 6, y + mid};
@@ -646,16 +697,12 @@ private:
 		auto tail = [width](const std::wstring &text) {
 			return text.substr(text.size() > size_t(width) ? text.size() - width : 0);
 		};
-		const std::wstring partial = m_Translating ? L"" : m_Text.Partial;
-		const auto split = m_Text.Last.find(L"\r\n");
-		if (split != std::wstring::npos) {
-			line(tail(m_Text.Last.substr(0, split)), 0, RGB(255, 255, 255));
-			line(tail(m_Text.Last.substr(split + 2)), mid, RGB(255, 255, 255));
-		} else if (partial.empty() && m_Text.Last.size() > size_t(width)) {
-			line(tail(m_Text.Last.substr(0, m_Text.Last.size() - width)), 0, RGB(255, 255, 255));
-			line(tail(m_Text.Last), mid, RGB(255, 255, 255));
+		const auto &partial = m_Text.Partial;
+		if (partial.empty() && m_Caption.size() > size_t(width)) {
+			line(tail(m_Caption.substr(0, m_Caption.size() - width)), 0, RGB(255, 255, 255));
+			line(tail(m_Caption), mid, RGB(255, 255, 255));
 		} else {
-			line(tail(m_Text.Last), partial.empty() ? mid / 2 : 0, RGB(255, 255, 255));
+			line(tail(m_Caption), partial.empty() ? mid / 2 : 0, RGB(255, 255, 255));
 			line(tail(partial), mid, RGB(255, 226, 120));
 		}
 		SelectObject(dc, old);

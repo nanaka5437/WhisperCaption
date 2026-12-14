@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include "Recognizer.h"
+#include "CaptionTiming.h"
 #include "whisper.h"
 #include "ggml-backend.h"
 
@@ -257,6 +258,7 @@ void Recognizer::SetPaused(bool paused)
 	// No overlap with the audio after the pause, so nothing repeats. Clearing it
 	// also hides the caption while paused.
 	m_Result.Last.clear();
+	m_Result.OverlayStart = m_Result.Cues.size();
 	m_LastSource.clear();
 	// Keep a loading or error message.
 	if (m_Running)
@@ -304,6 +306,8 @@ void Recognizer::Publish(Transcript::Cue cue, unsigned epoch)
 		m_Result.Last = cue.Text;
 	m_Result.History += cue.Clock + L"  " + cue.Text + L"\r\n";
 	m_Result.Cues.push_back(std::move(cue));
+	if (epoch != m_Epoch || m_Paused)
+		m_Result.OverlayStart = m_Result.Cues.size();
 	m_Dirty = true;
 }
 
@@ -450,10 +454,20 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		}
 
 		// Commit at a pause in speech or when the window gets too long.
-		const float tail = window.size() > TailSamples
-			? Rms(window.data() + window.size() - TailSamples, window.data() + window.size()) : level;
-		const bool commit = window.size() >= length
-			|| (window.size() >= step * 2 && tail < std::max(settings.SilenceLevel, level * 0.35f));
+		const auto quiet = [&](size_t samples) {
+			return window.size() > samples && Rms(window.data() + window.size() - samples,
+				window.data() + window.size()) < std::max(settings.SilenceLevel, level * 0.35f);
+		};
+		const bool translating = settings.Translation.Enabled;
+		// At short intervals, allow one more inference when a hard cut would
+		// leave a fraction of a spoken word in the next window.
+		const bool grace = translating && step <= SampleRate
+			&& window.size() < length + step && !quiet(TailSamples);
+		const bool limit = window.size() >= length && !grace;
+		// With frequent inference a short pause inside a sentence can land
+		// exactly on the end of a window. Give it a little more context.
+		const size_t pause = translating && step < SampleRate ? SampleRate * 95 / 100 : TailSamples;
+		bool commit = limit || (window.size() >= step * 2 && quiet(pause));
 
 		abort.Expected = generation;
 		abort.ExpectedEpoch = epoch;
@@ -482,7 +496,28 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			const long long end = windowStart + static_cast<long long>(window.size());
 			const auto clock = windowEndTime - static_cast<unsigned long long>(std::max(0LL, end - t0)) * (10000000 / SampleRate);
 			text += segment;
+			// A Whisper segment may end mid-sentence. Translate the whole phrase
+			// with the first start time and the final end time.
+			if (translating && !cues.empty() && !CaptionTiming::SentenceEnd(cues.back().Text)) {
+				auto &previous = cues.back();
+				if (previous.Text.back() < 128 && segment.front() < 128)
+					previous.Text += L' ';
+				previous.Text += segment;
+				previous.End = FormatTime(std::max(t0, t1));
+				continue;
+			}
 			cues.push_back({FormatTime(t0), FormatTime(std::max(t0, t1)), FormatClock(clock), std::move(segment)});
+		}
+
+		if (translating && commit && !limit && !cues.empty()
+				&& !CaptionTiming::SentenceEnd(cues.back().Text) && !quiet(SampleRate * 11 / 10))
+			commit = false;
+
+		std::wstring language;
+		if (commit && translating && settings.Translation.TranslateGemma) {
+			// Use the language of this window, including when Language=auto.
+			if (const auto code = whisper_lang_str(whisper_full_lang_id(ctx)))
+				language = Widen(code);
 		}
 
 		std::lock_guard lock(m_Mutex);
@@ -495,7 +530,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 					continue;
 				m_LastSource = cue.Text;
 				if (settings.Translation.Enabled) {
-					m_Pending.push_back({std::move(cue), epoch});
+					m_Pending.push_back({std::move(cue), epoch, language});
 					m_Queued.notify_one();
 				} else {
 					Publish(std::move(cue), epoch);

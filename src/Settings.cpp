@@ -98,6 +98,8 @@ void Show(HWND dialog, const SettingsDialog &self, const PluginSettings &s)
 	ListModels(dialog, self);
 	const auto &t = s.Translation;
 	CheckDlgButton(dialog, IDC_TRANSLATE, t.Enabled ? BST_CHECKED : BST_UNCHECKED);
+	CheckDlgButton(dialog, IDC_GEMMA, t.TranslateGemma ? BST_CHECKED : BST_UNCHECKED);
+	SetDlgItemInt(dialog, IDC_MINIMUM, t.MinimumMs, FALSE);
 	CheckDlgButton(dialog, IDC_BOTH, t.Both ? BST_CHECKED : BST_UNCHECKED);
 	SetDlgItemInt(dialog, IDC_PORT, t.Port, FALSE);
 	SetDlgItemTextW(dialog, IDC_ALIAS, t.Model.c_str());
@@ -134,6 +136,9 @@ bool Read(HWND dialog, PluginSettings &s)
 		return false;
 	auto &t = s.Translation;
 	t.Enabled = IsDlgButtonChecked(dialog, IDC_TRANSLATE) == BST_CHECKED;
+	t.TranslateGemma = IsDlgButtonChecked(dialog, IDC_GEMMA) == BST_CHECKED;
+	if (!ReadNumber(dialog, IDC_MINIMUM, {0, 5000}, t.MinimumMs))
+		return false;
 	t.Both = IsDlgButtonChecked(dialog, IDC_BOTH) == BST_CHECKED;
 	t.Model = GetText(dialog, IDC_ALIAS);
 	t.Target = GetText(dialog, IDC_TARGET);
@@ -217,6 +222,8 @@ void PluginSettings::Load(const std::wstring &ini)
 	Model = text(L"Model", defaults.Model);
 	Directory = text(L"Directory", L"");
 	Translation.Enabled = number(L"Translate", 0) != 0;
+	Translation.TranslateGemma = number(L"TranslateGemma", 0) != 0;
+	Translation.MinimumMs = Clamp(number(L"MinimumCaptionMs", defaults.Translation.MinimumMs), {0, 5000});
 	Translation.Both = number(L"ShowOriginal", 0) != 0;
 	Translation.Port = Clamp(number(L"TranslationPort", 8080), {1, 65535});
 	Translation.Model = text(L"TranslationModel", defaults.Translation.Model);
@@ -242,6 +249,8 @@ bool PluginSettings::Save(const std::wstring &ini) const
 	bool ok = write(L"Model", Model);
 	ok &= write(L"Directory", Directory);
 	ok &= write(L"Translate", Translation.Enabled ? L"1" : L"0");
+	ok &= write(L"TranslateGemma", Translation.TranslateGemma ? L"1" : L"0");
+	ok &= write(L"MinimumCaptionMs", std::to_wstring(Translation.MinimumMs));
 	ok &= write(L"ShowOriginal", Translation.Both ? L"1" : L"0");
 	ok &= write(L"TranslationPort", std::to_wstring(Translation.Port));
 	ok &= write(L"TranslationModel", Translation.Model);
@@ -308,6 +317,8 @@ void CreateDefaultIni(const std::wstring &path)
 		L"Overlay=1\r\n"
 		L"; 確定文をローカルの llama-server で翻訳する (1 で有効)\r\n"
 		L"Translate=0\r\nTranslationPort=8080\r\nTranslationModel=local\r\n"
+		L"; TranslateGemma 専用モード (1 で有効)\r\nTranslateGemma=0\r\n"
+		L"; 翻訳字幕の最低表示時間 (ms、0～5000)\r\nMinimumCaptionMs=1800\r\n"
 		L"TargetLanguage=ja\r\nShowOriginal=0\r\n";
 	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
 		CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);

@@ -1,4 +1,4 @@
-"""Run with python tests/translation.py build [--failure] [--both] after a model-enabled build."""
+"""Run with python tests/translation.py build [--failure] [--both] [--gemma] after a model-enabled build."""
 import json
 import shutil
 import subprocess
@@ -11,6 +11,7 @@ from pathlib import Path
 build = Path(sys.argv[1]).resolve()
 failure = "--failure" in sys.argv
 both = "--both" in sys.argv
+gemma = "--gemma" in sys.argv
 cache = dict(line.strip().split("=", 1) for line in
              (build / "CMakeCache.txt").read_text(encoding="utf8").splitlines()
              if ":PATH=" in line or ":FILEPATH=" in line)
@@ -25,7 +26,11 @@ class Server(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert body["model"] == "mock" and body["stream"] is False
         text = body["messages"][-1]["content"]
-        assert "into ja" in text
+        if gemma:
+            assert body["chat_template_kwargs"] == {"source_lang_code": "en", "target_lang_code": "ja"}
+            assert "Translate the following" not in text
+        else:
+            assert "into ja" in text and "chat_template_kwargs" not in body
         sources.append(text)
         translated = "翻訳テスト mock-result" if "country" in text else "翻訳テスト"
         reply = {"choices": [{"message": {"content": translated}}]}
@@ -42,7 +47,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server, tempfile.Temporary
     work = Path(tmp)
     shutil.copytree(build / "Plugins", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.bin"))
     (work / "WhisperCaption.ini").write_text(
-        f"[Settings]\nModel={model}\nLanguage=en\nTranslate=1\nTranslationModel=mock\n"
+        f"[Settings]\nModel={model}\nLanguage=en\nTranslate=1\nTranslateGemma={int(gemma)}\nTranslationModel=mock\n"
         f"TranslationPort={server.server_port}\nShowOriginal={int(both)}\n", encoding="utf-16")
     result = subprocess.run([build / "WhisperCaptionTestHost.exe", wav,
                              "country" if failure else "mock-result", "mock"], cwd=work,

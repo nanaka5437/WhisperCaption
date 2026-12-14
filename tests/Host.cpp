@@ -18,6 +18,7 @@
 #include <vector>
 #include "TVTestPlugin.h"
 #include "resource.h"
+#include "CaptionTiming.h"
 
 using namespace TVTest;
 static EventCallbackFunc Event;
@@ -205,6 +206,20 @@ static std::wstring IniValue(const wchar_t *ini, const wchar_t *key)
 
 static int SettingsTest()
 {
+	CHECK(CaptionTiming::SentenceEnd(L"Where is he?”"));
+	CHECK(CaptionTiming::SentenceEnd(L"終了。"));
+	CHECK(!CaptionTiming::SentenceEnd(L"Ask not..."));
+	CHECK(!CaptionTiming::SentenceEnd(L"the next"));
+	CaptionTiming::Display display;
+	CHECK(display.Advance(1, 1000, 1800) && display.Next == 1);
+	CHECK(!display.Advance(3, 1170, 1800));
+	CHECK(!display.Advance(3, 2799, 1800));
+	CHECK(display.Advance(3, 2800, 1800) && display.Next == 2);
+	CHECK(display.Advance(3, 4600, 1800) && display.Next == 3);
+	CHECK(!display.Advance(3, 6400, 1800));
+	CHECK(display.Advance(20, 6500, 1800) && display.Next == 17);
+	display = {};
+	CHECK(display.Advance(5, 0, 0) && display.Next == 5);
 	wchar_t path[MAX_PATH], ini[MAX_PATH];
 	CHECK(GetFullPathNameW(L"WhisperCaption.tvtp", MAX_PATH, path, nullptr));
 	CHECK(GetFullPathNameW(L"WhisperCaption.ini", MAX_PATH, ini, nullptr));
@@ -230,6 +245,7 @@ static int SettingsTest()
 		CHECK(Item(dialog, IDC_DIRECTORY).empty());
 		CHECK(Item(dialog, IDC_LANGUAGE) == L"ja");
 		CHECK(!IsDlgButtonChecked(dialog, IDC_TRANSLATE));
+		CHECK(!IsDlgButtonChecked(dialog, IDC_GEMMA) && Item(dialog, IDC_MINIMUM) == L"1800");
 		CHECK(Item(dialog, IDC_TARGET) == L"ja" && Item(dialog, IDC_PORT) == L"8080");
 		CHECK(Item(dialog, IDC_THREADS).empty());
 		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_LENGTH) == L"10000" && Item(dialog, IDC_SILENCE) == L"100");
@@ -247,6 +263,8 @@ static int SettingsTest()
 			SetDlgItemTextW(dialog, IDC_LANGUAGE, L"en");
 			CheckDlgButton(dialog, IDC_TRANSLATE, BST_CHECKED);
 			CheckDlgButton(dialog, IDC_BOTH, BST_CHECKED);
+			CheckDlgButton(dialog, IDC_GEMMA, BST_CHECKED);
+			SetDlgItemTextW(dialog, IDC_MINIMUM, L"2300");
 			SetDlgItemTextW(dialog, IDC_ALIAS, L"test-model");
 			SetDlgItemTextW(dialog, IDC_TARGET, L"fr");
 			SetDlgItemTextW(dialog, IDC_PORT, L"8181");
@@ -262,6 +280,7 @@ static int SettingsTest()
 	CHECK(IniValue(ini, L"Model") == L"b.bin");
 	CHECK(IniValue(ini, L"Language") == L"en");
 	CHECK(IniValue(ini, L"Translate") == L"1" && IniValue(ini, L"ShowOriginal") == L"1");
+	CHECK(IniValue(ini, L"TranslateGemma") == L"1" && IniValue(ini, L"MinimumCaptionMs") == L"2300");
 	CHECK(IniValue(ini, L"TranslationModel") == L"test-model");
 	CHECK(IniValue(ini, L"TranslationPort") == L"8181" && IniValue(ini, L"TargetLanguage") == L"fr");
 	CHECK(IniValue(ini, L"Threads") == L"4");
@@ -277,7 +296,9 @@ static int SettingsTest()
 	Script = [](HWND dialog) {
 		CHECK(Item(dialog, IDC_STEP) == L"3000" && Item(dialog, IDC_MODEL) == L"b.bin");
 		CHECK(Item(dialog, IDC_THREADS) == L"4" && !IsDlgButtonChecked(dialog, IDC_OVERLAY));
+		CHECK(IsDlgButtonChecked(dialog, IDC_GEMMA) && Item(dialog, IDC_MINIMUM) == L"2300");
 		Press(dialog, IDC_DEFAULTS);
+		CHECK(!IsDlgButtonChecked(dialog, IDC_GEMMA) && Item(dialog, IDC_MINIMUM) == L"1800");
 		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_THREADS).empty());
 		Press(dialog, IDCANCEL);
 	};

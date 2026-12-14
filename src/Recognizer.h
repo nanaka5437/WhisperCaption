@@ -18,10 +18,13 @@ struct Transcript {
 	std::wstring History, Last, Partial, Status;
 	// Changes when the history is cleared. Within a session History only grows.
 	unsigned Session = 0;
+	// Cues before this index belong to an earlier pause/resume interval.
+	size_t OverlayStart = 0;
 };
 
 struct TranslationSettings {
-	bool Enabled = false, Both = false;
+	bool Enabled = false, Both = false, TranslateGemma = false;
+	int MinimumMs = 1800;
 	int Port = 8080;
 	std::wstring Model = L"local", Target = L"ja";
 	bool operator==(const TranslationSettings &) const = default;
@@ -58,6 +61,7 @@ private:
 	struct Pending {
 		Transcript::Cue Cue;
 		unsigned Epoch;
+		std::wstring Language;
 	};
 	std::deque<Pending> m_Pending;
 	std::condition_variable m_Queued;
