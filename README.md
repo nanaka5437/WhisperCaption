@@ -64,7 +64,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\P
 - `-Translation` を付けると、llama.cpp の llama-server（b13171）を `Plugins\WhisperCaption\llama-server\` に、TranslateGemma 4B（Q4_K_M、約 2.5 GB）を `Plugins\WhisperCaption\` に置きます。ini の `Translate` と `TranslateGemma` を 1 にし、`TranslationServer` と `TranslationServerModel` を設定します（サーバーの自動起動）
 - llama-server の種類は、NVIDIA のドライバーが R580 以降なら CUDA 13.5 版、それより前なら CUDA 12.4 版、NVIDIA 以外は Vulkan 版を選びます。`-Backend cuda-13.5`、`cuda-12.4`、`vulkan`、`cpu` で指定もできます
 - ダウンロードしたファイルはスクリプトに書いた SHA-256 と照合します。同じファイルがあれば取り直さないので、途中で止まった場合も再実行できます
-- 翻訳サーバーの更新時は、新しいファイルを別フォルダーに展開し、実行ファイルを確認してから切り替えます。旧フォルダーは同じ場所の `llama-server-backup-<識別子>` に残ります。展開に失敗した場合は `llama-server-new-<識別子>` が残ることがあります
+- 翻訳サーバーの更新時は、新しいファイルを別フォルダーに展開し、実行ファイルを確認してから切り替えます。直前の旧フォルダーは同じ場所の `llama-server-backup-<識別子>` に 1 つだけ残し、それより前のバックアップは次の更新で消します。展開や切り替えに失敗した場合は、旧フォルダーを元に戻し、展開途中のフォルダーを消します
 - ini は指定したキーだけを書き換え、ほかの行とコメントは残します。ini がない場合は、書き込むキーだけの ini を作ります（ほかの値は既定値で動きます）
 
 | 環境 | モデル |

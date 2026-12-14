@@ -167,23 +167,31 @@ if ($Translation) {
         $stage = Join-Path $folder "llama-server-new-$id"
         $backup = Join-Path $folder "llama-server-backup-$id"
         New-Item -ItemType Directory -Path $stage | Out-Null
-        foreach ($package in $LlamaPackages[$kind]) {
-            Expand-Archive -LiteralPath (Join-Path $download $package.Name) -DestinationPath $stage -Force
-        }
-        if (-not (Test-Path -LiteralPath (Join-Path $stage 'llama-server.exe') -PathType Leaf)) {
-            throw "展開したフォルダーに llama-server.exe がありません: $stage"
-        }
-        Set-Content -LiteralPath (Join-Path $stage 'WhisperCaption-setup.txt') -Value $version -Encoding ASCII
         $existing = Test-Path -LiteralPath $server -PathType Container
-        if ($existing) {
-            [IO.Directory]::Move($server, $backup)
-        }
+        $moved = $false
         try {
+            foreach ($package in $LlamaPackages[$kind]) {
+                Expand-Archive -LiteralPath (Join-Path $download $package.Name) -DestinationPath $stage -Force
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $stage 'llama-server.exe') -PathType Leaf)) {
+                throw "展開したフォルダーに llama-server.exe がありません: $stage"
+            }
+            Set-Content -LiteralPath (Join-Path $stage 'WhisperCaption-setup.txt') -Value $version -Encoding ASCII
+            if ($existing) {
+                [IO.Directory]::Move($server, $backup)
+                $moved = $true
+            }
             [IO.Directory]::Move($stage, $server)
         } catch {
-            if ($existing) { [IO.Directory]::Move($backup, $server) }
+            # Put the previous installation back and leave nothing half-made behind.
+            if ($moved) { [IO.Directory]::Move($backup, $server) }
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Continue }
             throw
         }
+        # Keep only the installation this update replaced, and drop what earlier failed runs left.
+        Get-ChildItem -LiteralPath $folder -Directory |
+            Where-Object { ($_.Name -like 'llama-server-backup-*' -or $_.Name -like 'llama-server-new-*') -and $_.FullName -ne $backup } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Continue }
         if ($existing) { Write-Host "  旧フォルダーを保存しました: $backup" }
         foreach ($package in $LlamaPackages[$kind]) {
             Remove-Item -LiteralPath (Join-Path $download $package.Name) -ErrorAction Continue
