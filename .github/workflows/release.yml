@@ -48,7 +48,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Download failed" }
           if ((Get-FileHash $exe).Hash -ne $env:CUDA_INSTALLER_SHA256) { throw "SHA-256 mismatch: $exe" }
           # Only what ggml-cuda needs to build.
-          $parts = 'nvcc', 'cudart', 'cublas', 'cublas_dev', 'thrust' | ForEach-Object { "${_}_12.9" }
+          $parts = 'nvcc', 'cudart', 'cublas', 'cublas_dev', 'thrust', 'nvml_dev' | ForEach-Object { "${_}_12.9" }
           $process = Start-Process $exe -ArgumentList (@('-s') + $parts) -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "CUDA installer failed ($($process.ExitCode))" }
           $cuda = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9'
