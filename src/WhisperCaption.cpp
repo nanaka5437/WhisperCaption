@@ -136,6 +136,8 @@ private:
 			return;
 		const std::wstring module(file);
 		const auto ini = module.substr(0, module.rfind(L'.')) + L".ini";
+		if (GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES)
+			CreateDefaultIni(ini);
 		auto text = [&](LPCWSTR key, LPCWSTR fallback) {
 			wchar_t value[MAX_PATH]{};
 			GetPrivateProfileStringW(L"Settings", key, fallback, value, MAX_PATH, ini.c_str());
@@ -163,6 +165,46 @@ private:
 		s.StepMs = std::clamp(number(L"StepMs", s.StepMs), 500, 10000);
 		s.LengthMs = std::clamp(number(L"LengthMs", s.LengthMs), 2000, 30000);
 		s.SilenceLevel = std::clamp(number(L"SilenceLevel", 100), 0, 10000) / 10000.0f;
+	}
+
+	// Writes WhisperCaption.ini with the defaults and a comment for each key,
+	// so that users can find and edit the settings. Keep the values in sync
+	// with the fallbacks in LoadSettings(). UTF-16 with a BOM, so that the
+	// profile APIs read non-ASCII paths correctly. An existing file is never
+	// overwritten, and a failure (e.g. a read-only Plugins folder) is ignored:
+	// the defaults apply anyway.
+	static void CreateDefaultIni(const std::wstring &path)
+	{
+		static const wchar_t content[] =
+			L"\uFEFF[Settings]\r\n"
+			L"; モデルのファイル名。相対パスは Directory からの位置\r\n"
+			L"Model=ggml-large-v3-turbo-q5_0.bin\r\n"
+			L"; whisper.dll とモデルのあるフォルダー。既定はプラグインと同じ場所の WhisperCaption\r\n"
+			L";Directory=D:\\whisper\r\n"
+			L"; 認識する言語。auto で自動判定\r\n"
+			L"Language=ja\r\n"
+			L"; 推論スレッド数。既定は論理コア数の半分（最大 8）\r\n"
+			L";Threads=4\r\n"
+			L"; GPU を使うか（GPU 対応でビルドした DLL のみ有効）\r\n"
+			L"Gpu=1\r\n"
+			L"; 推論の間隔 (ms)。短いほど途中結果が速く出ますが負荷が上がります\r\n"
+			L"StepMs=1500\r\n"
+			L"; 発話の区切りがなくても確定する長さ (ms)\r\n"
+			L"LengthMs=10000\r\n"
+			L"; 無音とみなす音量 (RMS × 10000)。BGM で誤認識が多いときは上げます\r\n"
+			L"SilenceLevel=100\r\n"
+			L"; 字幕の初期状態 (1: 表示 / 0: 非表示)\r\n"
+			L"Overlay=1\r\n";
+		HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+			CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file == INVALID_HANDLE_VALUE)
+			return;
+		DWORD written;
+		const bool ok = WriteFile(file, content, sizeof(content) - sizeof(wchar_t), &written, nullptr)
+			&& written == sizeof(content) - sizeof(wchar_t);
+		CloseHandle(file);
+		if (!ok)
+			DeleteFileW(path.c_str()); // Do not leave a truncated file behind.
 	}
 
 	static bool PathIsRelative(const std::wstring &path)

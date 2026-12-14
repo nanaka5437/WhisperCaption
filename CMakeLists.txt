@@ -73,8 +73,17 @@ if(WHISPERCAPTION_BUILD_TESTS)
     target_link_libraries(WhisperCaptionTestHost PRIVATE user32)
     add_dependencies(WhisperCaptionTestHost WhisperCaption)
 
+    enable_testing()
+    # Needs neither a model nor a GPU, so it always runs.
+    add_test(NAME creates_default_ini
+        COMMAND ${CMAKE_COMMAND}
+            -DHOST=$<TARGET_FILE:WhisperCaptionTestHost>
+            -DPLUGINS_DIR=${WHISPERCAPTION_PLUGINS_DIR}
+            -DWORK_DIR=${CMAKE_BINARY_DIR}/test-ini
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/ini.cmake
+    )
+
     if(WHISPERCAPTION_TEST_MODEL)
-        enable_testing()
         add_test(NAME transcribe_jfk
             COMMAND ${CMAKE_COMMAND}
                 -DHOST=$<TARGET_FILE:WhisperCaptionTestHost>

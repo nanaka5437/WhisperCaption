@@ -63,7 +63,9 @@ TVTest のプラグインメニューで WhisperCaption を有効にし、パネ
 
 ## 設定
 
-プラグインと同じ場所に `WhisperCaption.ini` を作成し、TVTest を再起動します。すべて省略できます。
+TVTest がプラグインを読み込んだとき、プラグインと同じ場所（`Plugins\WhisperCaption.ini`）に ini がなければ、下記の既定値とコメントを書いたファイルを作成します。既存の ini は変更しません。編集したら TVTest を再起動してください。キーはすべて省略でき、省略したキーには既定値が使われます。
+
+ini は UTF-16（BOM 付き）で作成されるので、日本語を含むパスも書けます。自分で作成する場合も UTF-16 で保存してください（BOM のないファイルは Shift_JIS として読まれます）。Plugins フォルダーに書き込めない場合は作成されず、既定値で動作します。
 
 ```ini
 [Settings]
@@ -107,6 +109,8 @@ Overlay=1
 - 無効化と終了処理
 
 チューナーは使いません。モデルを指定して構成すると ctest で実行できます。
+
+モデルを指定しなくても、ini の自動作成のテスト（`creates_default_ini`）は実行されます。ini がなければ既定値で作成されることと、既存の ini を変更しないことを確かめます。
 
 ```bat
 cmake -B build -DWHISPERCAPTION_TEST_MODEL=D:\models\ggml-tiny.bin

@@ -1,7 +1,10 @@
 // Minimal TVTest host for the whisper.cpp integration test. No tuner required.
 // Usage: Host.exe <16 kHz mono 16-bit WAV> <expected word>
+//        Host.exe --init-only
 // Run in a folder containing WhisperCaption.tvtp, WhisperCaption.ini and the
 // WhisperCaption folder with whisper.dll, ggml*.dll and the model.
+// --init-only loads, initializes and finalizes the plugin without enabling
+// it, so it needs only WhisperCaption.tvtp (whisper.dll is delay-loaded).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <cstdio>
@@ -82,6 +85,23 @@ static void Pump(int ms)
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "--init-only")) {
+		// A relative path would be searched for next to Host.exe first.
+		wchar_t path[MAX_PATH];
+		CHECK(GetFullPathNameW(L"WhisperCaption.tvtp", MAX_PATH, path, nullptr));
+		HMODULE dll = LoadLibraryW(path);
+		CHECK(dll);
+		auto init = reinterpret_cast<BOOL (WINAPI *)(PluginParam *)>(GetProcAddress(dll, "TVTInitialize"));
+		auto finish = reinterpret_cast<BOOL (WINAPI *)()>(GetProcAddress(dll, "TVTFinalize"));
+		PluginParam param{};
+		param.Callback = Callback;
+		param.hwndApp = CreateWindowW(L"STATIC", nullptr, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+		CHECK(param.hwndApp && init && finish && init(&param) && finish());
+		DestroyWindow(param.hwndApp);
+		FreeLibrary(dll);
+		fprintf(stderr, "PASSED\n");
+		return 0;
+	}
 	CHECK(argc == 3);
 	SetConsoleOutputCP(CP_UTF8);
 	const auto mono = ReadWav(argv[1]);
