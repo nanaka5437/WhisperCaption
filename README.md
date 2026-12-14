@@ -50,6 +50,22 @@ ggml のバックエンド（CPU 版、CUDA 版）は、プラグインが実行
 1. TVTest を終了し、`build\Plugins\` の中身を TVTest の `Plugins\` フォルダーにコピーします。
 2. モデルを `Plugins\WhisperCaption\` に置きます。既定は `ggml-large-v3-turbo-q5_0.bin` です。whisper.cpp の `models\download-ggml-model.cmd` で取得できます。
 
+1 と 2、およびローカル翻訳の準備は、セットアップスクリプトでまとめて行えます。TVTest を終了してから実行してください。
+
+```bat
+rem プラグインのコピーとモデルの取得
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build
+
+rem ローカル翻訳（llama-server と TranslateGemma）も用意する
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build -Translation
+```
+
+- `-Model` で Whisper のモデルを選べます（`large-v3-turbo-q5_0`（既定）、`large-v3-turbo-q8_0`、`large-v3-turbo`、`medium`、`small`）。ini の `Model` も書き換えます
+- `-Translation` を付けると、llama.cpp の llama-server（b13171）を `Plugins\WhisperCaption\llama-server\` に、TranslateGemma 4B（Q4_K_M、約 2.5 GB）を `Plugins\WhisperCaption\` に置きます。ini の `Translate` と `TranslateGemma` を 1 にし、`TranslationServer` と `TranslationServerModel` を設定します（サーバーの自動起動）
+- llama-server の種類は、NVIDIA のドライバーが R580 以降なら CUDA 13.5 版、それより前なら CUDA 12.4 版、NVIDIA 以外は Vulkan 版を選びます。`-Backend cuda-13.5`、`cuda-12.4`、`vulkan`、`cpu` で指定もできます
+- ダウンロードしたファイルはスクリプトに書いた SHA-256 と照合します。同じファイルがあれば取り直さないので、途中で止まった場合も再実行できます
+- ini は指定したキーだけを書き換え、ほかの行とコメントは残します。ini がない場合は、書き込むキーだけの ini を作ります（ほかの値は既定値で動きます）
+
 | 環境 | モデル |
 |---|---|
 | GPU（CUDA） | `large-v3-turbo-q5_0`（既定）、`large-v3-turbo` |
@@ -216,6 +232,7 @@ python tests/translation.py build --launch --failure
 | `src\` | プラグイン本体（`WhisperCaption.cpp`）、認識処理（`Recognizer.cpp/.h`）、翻訳（`Translator.cpp`）、設定と設定ダイアログ（`Settings.cpp/.h`、`WhisperCaption.rc`） |
 | `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanamitm/TVTest](https://github.com/nanamitm/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
 | `third_party\whisper.cpp` | whisper.cpp（git submodule、MIT ライセンス） |
+| `scripts\setup.ps1` | モデルと llama-server・TranslateGemma のダウンロード、ini の設定 |
 | `tests\` | 結合テスト用ホストと ctest 用スクリプト |
 
 ## ライセンス
