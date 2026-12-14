@@ -89,6 +89,25 @@ std::wstring Trim(std::wstring text)
 	return text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
 }
 
+// "HH:MM:SS" in local time, of a FILETIME in UTC.
+std::wstring FormatClock(unsigned long long time)
+{
+	FILETIME utc{static_cast<DWORD>(time), static_cast<DWORD>(time >> 32)};
+	SYSTEMTIME system, local;
+	if (!FileTimeToSystemTime(&utc, &system) || !SystemTimeToTzSpecificLocalTime(nullptr, &system, &local))
+		return L"--:--:--";
+	wchar_t text[16];
+	swprintf_s(text, L"%02u:%02u:%02u", local.wHour, local.wMinute, local.wSecond);
+	return text;
+}
+
+unsigned long long Now()
+{
+	FILETIME now;
+	GetSystemTimeAsFileTime(&now);
+	return (static_cast<unsigned long long>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+}
+
 // "H:MM:SS.mmm", the format SaveTranscript() expects.
 std::wstring FormatTime(long long samples)
 {
@@ -248,6 +267,7 @@ void Recognizer::Push(const short *data, size_t frames, int channels)
 		else
 			++m_Count;
 	}
+	m_PushedAt = Now();
 	m_Changed.notify_one();
 }
 
@@ -347,6 +367,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 	std::vector<short> input;
 	std::vector<float> window;  // 16 kHz mono, the audio being recognized
 	long long windowStart = 0;  // Position of window[0] since the session started
+	unsigned long long windowEndTime = 0; // When the last sample of the window arrived
 	unsigned generation = ~0u, epoch = 0;
 
 	for (;;) {
@@ -378,6 +399,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 				m_Head = (m_Head + 1) % m_Buffer.size();
 			}
 			m_Count -= input.size();
+			windowEndTime = m_PushedAt;
 		}
 		for (size_t i = 0; i < input.size(); i += 3)
 			window.push_back(filter.Convert(&input[i]));
@@ -429,8 +451,12 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			// Timestamps are in 10 ms units.
 			const long long t0 = windowStart + whisper_full_get_segment_t0(ctx, i) * SampleRate / 100;
 			const long long t1 = windowStart + whisper_full_get_segment_t1(ctx, i) * SampleRate / 100;
+			// Clock: back from when the end of the window arrived, so that gaps
+			// in the audio before the window do not shift it.
+			const long long end = windowStart + static_cast<long long>(window.size());
+			const auto clock = windowEndTime - static_cast<unsigned long long>(std::max(0LL, end - t0)) * (10000000 / SampleRate);
 			text += segment;
-			cues.push_back({FormatTime(t0), FormatTime(std::max(t0, t1)), std::move(segment)});
+			cues.push_back({FormatTime(t0), FormatTime(std::max(t0, t1)), FormatClock(clock), std::move(segment)});
 		}
 
 		std::lock_guard lock(m_Mutex);
@@ -442,7 +468,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 				if (cue.Text == m_Result.Last)
 					continue;
 				m_Result.Last = cue.Text;
-				m_Result.History += cue.Start + L"  " + cue.Text + L"\r\n";
+				m_Result.History += cue.Clock + L"  " + cue.Text + L"\r\n";
 				m_Result.Cues.push_back(std::move(cue));
 			}
 			m_Result.Partial.clear();

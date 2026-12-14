@@ -9,7 +9,9 @@
 
 struct Transcript {
 	struct Cue {
-		std::wstring Start, End, Text;
+		// Start and End: "H:MM:SS.mmm" since the session started, for subtitles.
+		// Clock: "HH:MM:SS", the local time when it was heard, for the history.
+		std::wstring Start, End, Clock, Text;
 	};
 	std::vector<Cue> Cues;
 	std::wstring History, Last, Partial, Status;
@@ -61,6 +63,7 @@ private:
 	std::wstring m_Device;     // " (GPU)" or " (CPU)", shown after 認識中
 	unsigned long long m_PausedAt = 0; // GetTickCount64() when paused
 	long long m_Skipped = 0;   // 16 kHz samples paused, not yet added to the session time
+	unsigned long long m_PushedAt = 0; // FILETIME (UTC) when the last buffered sample arrived
 	bool m_Dirty = false;
 	Transcript m_Result;
 

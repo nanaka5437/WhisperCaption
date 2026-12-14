@@ -47,7 +47,8 @@ COLORREF Shift(COLORREF color, int n)
 	return RGB(c(GetRValue(color)), c(GetGValue(color)), c(GetBValue(color)));
 }
 
-void SaveTranscript(HWND owner, const Transcript transcript)
+// Returns false only when writing failed; true when saved or canceled.
+bool SaveTranscript(HWND owner, const Transcript transcript)
 {
 	wchar_t file[MAX_PATH] = L"WhisperCaption";
 	OPENFILENAMEW dialog{sizeof(dialog)};
@@ -59,7 +60,7 @@ void SaveTranscript(HWND owner, const Transcript transcript)
 	dialog.nFilterIndex = 1;
 	dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
 	if (!GetSaveFileNameW(&dialog))
-		return;
+		return true;
 
 	std::wstring content;
 	if (dialog.nFilterIndex == 1) {
@@ -82,8 +83,7 @@ void SaveTranscript(HWND owner, const Transcript transcript)
 	std::ofstream output(file, std::ios::binary);
 	output << bytes;
 	output.close();
-	if (!output)
-		MessageBoxW(owner, L"保存できませんでした。", L"WhisperCaption", MB_ICONERROR);
+	return !!output;
 }
 
 class WhisperCaption final : public TVTest::CTVTestPlugin {
@@ -692,7 +692,8 @@ private:
 					break;
 				case Save:
 					if (HIWORD(wp) == BN_CLICKED)
-						SaveTranscript(hwnd, self->m_Text);
+						if (!SaveTranscript(hwnd, self->m_Text))
+							self->ShowMessage(hwnd, L"保存できませんでした。", false);
 					break;
 				case Clear:
 					if (HIWORD(wp) == BN_CLICKED)

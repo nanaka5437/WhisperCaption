@@ -173,6 +173,29 @@ static void Press(HWND dialog, int id)
 	SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(dialog, id)));
 }
 
+// Seconds since midnight of a "HH:MM:SS" history line, or -1.
+static int ClockSeconds(const std::wstring &line)
+{
+	int h, m, s;
+	if (line.size() < 10 || line[2] != L':' || line[5] != L':' || line.substr(8, 2) != L"  "
+			|| swscanf_s(line.c_str(), L"%2d:%2d:%2d", &h, &m, &s) != 3 || h > 23 || m > 59 || s > 59)
+		return -1;
+	return h * 3600 + m * 60 + s;
+}
+
+// From a to b in seconds, across midnight.
+static int Elapsed(int a, int b)
+{
+	return (b - a + 86400) % 86400;
+}
+
+static int NowSeconds()
+{
+	SYSTEMTIME now;
+	GetLocalTime(&now);
+	return now.wHour * 3600 + now.wMinute * 60 + now.wSecond;
+}
+
 static std::wstring IniValue(const wchar_t *ini, const wchar_t *key)
 {
 	wchar_t value[MAX_PATH]{};
@@ -413,7 +436,10 @@ int main(int argc, char **argv)
 		}
 		sawPartial = false;
 		const auto history = transcribe();
-		CHECK(history.rfind(L"0:00:", 0) == 0); // Session time stamp
+		// The local time when it was heard: within the last two minutes.
+		const int heard = ClockSeconds(history);
+		Print("heard at", history.substr(0, 8));
+		CHECK(heard >= 0 && Elapsed(heard, NowSeconds()) <= 120);
 		CHECK(firstLine() > 0); // Follows the end while it is shown
 		fprintf(stderr, "session %d ok (partial seen: %s)\n", session, sawPartial ? "yes" : "no");
 	}
@@ -449,8 +475,11 @@ int main(int argc, char **argv)
 	CHECK(firstLine() == 0 && start == 3 && end == 9);
 	// The paused time (over 10 s of speech and silence) counts in the time stamps.
 	const auto added = after.substr(before.size());
-	Print("resumed at", added.substr(0, 11));
-	CHECK(added.rfind(L"0:00:", 0) == 0 && _wtoi(added.c_str() + 5) >= 10);
+	Print("resumed at", added.substr(0, 8));
+	// The clock goes on while paused (over 10 s of speech and silence).
+	const auto lastLine = before.rfind(L"\r\n", before.size() - 3);
+	const int pausedAt = ClockSeconds(before.substr(lastLine == std::wstring::npos ? 0 : lastLine + 2));
+	CHECK(pausedAt >= 0 && ClockSeconds(added) >= 0 && Elapsed(pausedAt, ClockSeconds(added)) >= 10);
 	fprintf(stderr, "resume ok\n");
 
 	// Changing a recognition setting while there is history asks before
