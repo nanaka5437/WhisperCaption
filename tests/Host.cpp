@@ -19,6 +19,10 @@ static EventCallbackFunc Event;
 static AudioCallbackFunc Audio;
 static void *EventData, *AudioData;
 static int PanelShown = -1; // Last PANEL_ITEM_STATE_ENABLED set by the plugin, -1 if never set
+// The side bar command: registered with an icon, and its last state.
+static bool PauseCommandIconized = false;
+static int PauseCommandIconBits = 0;
+static int PauseCommandState = -1;
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAILED: %s (line %d)\n", #x, __LINE__); exit(1); } } while (0)
 
@@ -27,6 +31,18 @@ static LRESULT CALLBACK Callback(PluginParam *, MessageCode message, LPARAM fn, 
 	if (message == MESSAGE_SETEVENTCALLBACK) {
 		Event = reinterpret_cast<EventCallbackFunc>(fn);
 		EventData = reinterpret_cast<void *>(data);
+	} else if (message == MESSAGE_REGISTERPLUGINCOMMAND) {
+		auto &info = *reinterpret_cast<const PluginCommandInfo *>(fn);
+		if (info.ID == 1) {
+			BITMAP bm{};
+			PauseCommandIconized = (info.Flags & PLUGIN_COMMAND_FLAG_ICONIZE) != 0;
+			if (info.hbmIcon && GetObject(info.hbmIcon, sizeof(bm), &bm) && bm.bmBits)
+				PauseCommandIconBits = bm.bmBitsPixel;
+			PauseCommandState = static_cast<int>(info.State);
+		}
+	} else if (message == MESSAGE_SETPLUGINCOMMANDSTATE) {
+		if (fn == 1)
+			PauseCommandState = static_cast<int>(data);
 	} else if (message == MESSAGE_SETPANELITEM) {
 		auto &info = *reinterpret_cast<const PanelItemSetInfo *>(fn);
 		if ((info.Mask & PANEL_ITEM_SET_INFO_MASK_STATE) && (info.StateMask & PANEL_ITEM_STATE_ENABLED))
@@ -88,6 +104,40 @@ static void Pump(int ms)
 	} while (GetTickCount64() < end);
 }
 
+// Removes the CUDA Toolkit from the environment that the plugin searches:
+// CUDA_PATH* and PATH entries with the CUDA runtime.
+static void HideCuda()
+{
+	std::vector<std::wstring> names;
+	if (auto env = GetEnvironmentStringsW()) {
+		for (auto p = env; *p; p += wcslen(p) + 1) {
+			const std::wstring entry(p);
+			if (entry.rfind(L"CUDA_PATH", 0) == 0)
+				names.push_back(entry.substr(0, entry.find(L'=')));
+		}
+		FreeEnvironmentStringsW(env);
+	}
+	for (const auto &name : names)
+		SetEnvironmentVariableW(name.c_str(), nullptr);
+	std::wstring path(32767, L'\0'), kept;
+	path.resize(GetEnvironmentVariableW(L"PATH", &path[0], static_cast<DWORD>(path.size())));
+	for (size_t start = 0; start <= path.size();) {
+		size_t end = path.find(L';', start);
+		if (end == std::wstring::npos)
+			end = path.size();
+		const auto dir = path.substr(start, end - start);
+		WIN32_FIND_DATAW found;
+		HANDLE find = FindFirstFileW((dir + L"\\cudart64_*.dll").c_str(), &found);
+		if (find != INVALID_HANDLE_VALUE)
+			FindClose(find);
+		else if (!dir.empty())
+			kept += dir + L";";
+		start = end + 1;
+	}
+	SetEnvironmentVariableW(L"PATH", kept.c_str());
+	fprintf(stderr, "CUDA hidden (%zu CUDA_PATH variables)\n", names.size());
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "--init-only")) {
@@ -103,14 +153,26 @@ int main(int argc, char **argv)
 		param.hwndApp = CreateWindowW(L"STATIC", nullptr, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
 		CHECK(param.hwndApp && init && finish && init(&param));
 		CHECK(PanelShown == 0); // The panel is hidden until the plugin is enabled.
+		// The side bar command, disabled until the plugin is enabled.
+		CHECK(PauseCommandIconized && PauseCommandIconBits == 24);
+		CHECK(PauseCommandState == PLUGIN_COMMAND_STATE_DISABLED);
 		CHECK(finish());
 		DestroyWindow(param.hwndApp);
 		FreeLibrary(dll);
 		fprintf(stderr, "PASSED\n");
 		return 0;
 	}
-	CHECK(argc == 3);
+	// argv[3]: "gpu" or "cpu", the device that the status must show. "cpu" also
+	// hides the CUDA runtime, like on a PC without it.
+	CHECK(argc == 3 || argc == 4);
 	SetConsoleOutputCP(CP_UTF8);
+	std::wstring device;
+	if (argc == 4) {
+		device = !strcmp(argv[3], "cpu") ? L" (CPU)" : L" (GPU)";
+		if (device == L" (CPU)")
+			HideCuda();
+	}
+	const auto recognizing = L"認識中" + device;
 	const auto mono = ReadWav(argv[1]);
 	// argv is in the ANSI code page. Convert so that Japanese words work too.
 	std::wstring expected(MultiByteToWideChar(CP_ACP, 0, argv[2], -1, nullptr, 0), L'\0');
@@ -155,12 +217,14 @@ int main(int argc, char **argv)
 	CHECK(PanelShown == 0);
 	CHECK(Event(EVENT_PLUGINENABLE, TRUE, 0, EventData) && Audio);
 	CHECK(PanelShown == 1);
+	CHECK(PauseCommandState == PLUGIN_COMMAND_STATE_NONE);
 
 	// Wait for the model to load.
-	for (int i = 0; i < 600 && Text(panel.hwndItem, 101) != L"認識中"; ++i)
+	auto isRecognizing = [&] { return Text(panel.hwndItem, 101).rfind(recognizing, 0) == 0; };
+	for (int i = 0; i < 600 && !isRecognizing(); ++i)
 		Pump(100);
 	Print("status", Text(panel.hwndItem, 101));
-	CHECK(Text(panel.hwndItem, 101) == L"認識中");
+	CHECK(isRecognizing());
 
 	// Feed 100 ms packets in real time.
 	const size_t packet = 4800 * 2;
@@ -212,6 +276,7 @@ int main(int argc, char **argv)
 	Pump(200);
 	CHECK(Text(panel.hwndItem, 101) == L"一時停止中");
 	CHECK(Text(panel.hwndItem, 107) == L"再開");
+	CHECK(PauseCommandState == PLUGIN_COMMAND_STATE_CHECKED); // Side bar
 	sawPartial = false;
 	feed(stereo);
 	feed(silence);
@@ -223,10 +288,11 @@ int main(int argc, char **argv)
 	SendMessage(edit, WM_VSCROLL, SB_TOP, 0);
 	SendMessage(edit, EM_SETSEL, 3, 9);
 	CHECK(firstLine() == 0);
-	SendMessage(pause, BM_CLICK, 0, 0);
+	CHECK(Event(EVENT_COMMAND, 1, 0, EventData)); // Resume from the side bar
 	Pump(200);
-	CHECK(Text(panel.hwndItem, 101) == L"認識中");
+	CHECK(isRecognizing());
 	CHECK(Text(panel.hwndItem, 107) == L"一時停止");
+	CHECK(PauseCommandState == PLUGIN_COMMAND_STATE_NONE);
 	const auto after = transcribe();
 	CHECK(after.rfind(before, 0) == 0);
 	DWORD start = 0, end = 0;
@@ -240,6 +306,7 @@ int main(int argc, char **argv)
 
 	CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
 	CHECK(PanelShown == 0);
+	CHECK(PauseCommandState == PLUGIN_COMMAND_STATE_DISABLED);
 	CHECK(finish());
 	fprintf(stderr, "finalized\n");
 	DestroyWindow(param.hwndApp);

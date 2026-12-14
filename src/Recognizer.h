@@ -45,7 +45,7 @@ private:
 	void Run(RecognizerSettings settings);
 	void Recognize(const RecognizerSettings &settings, struct whisper_context *ctx);
 	void SetStatus(const std::wstring &status);
-	const wchar_t *ActiveStatus() const { return m_Paused ? L"一時停止中" : L"認識中"; }
+	std::wstring ActiveStatus() const { return m_Paused ? L"一時停止中" : L"認識中" + m_Device; }
 	static bool Abort(void *data);
 
 	std::mutex m_Mutex;
@@ -57,6 +57,8 @@ private:
 	// Changed on pause and resume: the worker drops its window but keeps the session.
 	std::atomic<unsigned> m_Epoch{0};
 	bool m_Paused = false;
+	bool m_Running = false;    // Recognizing, so the status shows 認識中 or 一時停止中
+	std::wstring m_Device;     // " (GPU)" or " (CPU)", shown after 認識中
 	unsigned long long m_PausedAt = 0; // GetTickCount64() when paused
 	long long m_Skipped = 0;   // 16 kHz samples paused, not yet added to the session time
 	bool m_Dirty = false;

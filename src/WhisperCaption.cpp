@@ -19,6 +19,8 @@
 namespace {
 constexpr wchar_t WindowClass[] = L"TVTest WhisperCaption";
 enum { Status = 101, History, Partial, Overlay, Save, Clear, Pause };
+// The plugin command shown in TVTest's side bar.
+enum { CommandPause = 1 };
 // Left to right in the bottom row of the panel.
 constexpr int Buttons[] = {Overlay, Pause, Save, Clear};
 
@@ -133,6 +135,7 @@ public:
 			return false;
 		}
 		ShowPanel(false); // Until the plugin is enabled.
+		RegisterPauseCommand();
 		return true;
 	}
 
@@ -250,6 +253,7 @@ private:
 		m_FontSize = 0;
 		m_Expires = 0;
 		m_Text = {};
+		UpdatePauseCommand();
 		RefreshPanel();
 	}
 
@@ -271,7 +275,70 @@ private:
 			return false;
 		}
 		m_Enabled = true;
+		UpdatePauseCommand();
 		return true;
+	}
+
+	// 文字起こし一時停止 in TVTest's side bar (added in the side bar settings).
+	// Checked while paused, disabled while the plugin is disabled.
+	void RegisterPauseCommand()
+	{
+		int dpi = m_pApp->GetDPIFromWindow(m_pApp->GetAppWindow());
+		int width = 0;
+		if (!m_pApp->GetStyleValuePixels(L"side-bar.item.icon.width", dpi > 0 ? dpi : 96, &width) || width <= 0)
+			width = 16;
+		TVTest::PluginCommandInfo command{};
+		command.Size = sizeof(command);
+		command.Flags = TVTest::PLUGIN_COMMAND_FLAG_ICONIZE;
+		command.State = TVTest::PLUGIN_COMMAND_STATE_DISABLED;
+		command.ID = CommandPause;
+		command.pszText = L"Pause";
+		command.pszName = L"文字起こし一時停止";
+		command.pszDescription = L"文字起こしを一時停止・再開します";
+		command.hbmIcon = CreatePauseIcon(width <= 16 ? 16 : 32);
+		m_pApp->RegisterPluginCommand(&command);
+		if (command.hbmIcon)
+			DeleteObject(command.hbmIcon); // TVTest keeps its own copy.
+	}
+
+	// A pause sign (two bars). TVTest uses a 24-bit icon as a mask: the blue
+	// channel is the opacity, and it is drawn in the side bar's color.
+	static HBITMAP CreatePauseIcon(int size)
+	{
+		BITMAPINFO info{};
+		info.bmiHeader = {sizeof(info.bmiHeader), size, size, 1, 24, BI_RGB}; // Bottom-up, as TVTest expects
+		void *bits = nullptr;
+		HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+		if (!bitmap)
+			return nullptr;
+		HDC dc = CreateCompatibleDC(nullptr);
+		auto old = SelectObject(dc, bitmap);
+		RECT all{0, 0, size, size};
+		FillRect(dc, &all, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+		const int bar = size * 5 / 16, gap = size / 8, top = size * 3 / 16, bottom = size - top;
+		const int left = (size - bar * 2 - gap) / 2;
+		RECT bars[] = {{left, top, left + bar, bottom}, {left + bar + gap, top, left + bar * 2 + gap, bottom}};
+		for (const auto &r : bars)
+			FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+		SelectObject(dc, old);
+		DeleteDC(dc);
+		return bitmap;
+	}
+
+	void UpdatePauseCommand()
+	{
+		m_pApp->SetPluginCommandState(CommandPause, !m_Enabled ? TVTest::PLUGIN_COMMAND_STATE_DISABLED
+			: m_Paused ? TVTest::PLUGIN_COMMAND_STATE_CHECKED : TVTest::PLUGIN_COMMAND_STATE_NONE);
+	}
+
+	void TogglePause()
+	{
+		if (!m_Enabled)
+			return;
+		m_Paused = !m_Paused;
+		m_Client.SetPaused(m_Paused);
+		UpdatePauseCommand();
+		RefreshPanel();
 	}
 
 	// The panel tab is shown only while the plugin is enabled. Showing it also
@@ -312,6 +379,12 @@ private:
 		case TVTest::EVENT_RESET:
 			if (self.m_Enabled)
 				self.m_Client.Reset();
+			break;
+		case TVTest::EVENT_COMMAND:
+			if (param == CommandPause) {
+				self.TogglePause();
+				return TRUE;
+			}
 			break;
 		case TVTest::EVENT_COLORCHANGE:
 			self.UpdateColors();
@@ -621,11 +694,8 @@ private:
 					}
 					break;
 				case Pause:
-					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED) {
-						self->m_Paused = !self->m_Paused;
-						self->m_Client.SetPaused(self->m_Paused);
-						self->RefreshPanel();
-					}
+					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED)
+						self->TogglePause();
 					break;
 				case Save:
 					if (HIWORD(wp) == BN_CLICKED)

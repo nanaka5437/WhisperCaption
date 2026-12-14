@@ -24,8 +24,10 @@ file(TO_NATIVE_PATH "${MODEL}" model_native)
 file(WRITE "${WORK_DIR}/WhisperCaption.ini"
     "[Settings]\r\nModel=${model_native}\r\nLanguage=${LANGUAGE}\r\nGpu=${GPU}\r\n")
 
+# DEVICE (optional): gpu or cpu, the device the status must show. cpu also
+# hides the CUDA runtime from the plugin.
 execute_process(
-    COMMAND "${HOST}" "${WAV}" "${EXPECT}"
+    COMMAND "${HOST}" "${WAV}" "${EXPECT}" ${DEVICE}
     WORKING_DIRECTORY "${WORK_DIR}"
     RESULT_VARIABLE result
 )

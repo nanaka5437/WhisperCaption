@@ -6,6 +6,7 @@
 #include <cstdio>
 #include "Recognizer.h"
 #include "whisper.h"
+#include "ggml-backend.h"
 
 namespace {
 constexpr int SampleRate = WHISPER_SAMPLE_RATE; // 16 kHz
@@ -103,11 +104,14 @@ void Log(ggml_log_level level, const char *text, void *)
 		OutputDebugStringA(text);
 }
 
-// Loads whisper.dll and its ggml*.dll from the plugin's folder. A CUDA build
-// also needs cudart/cublas, which are found in the folder itself or in the
-// CUDA Toolkit (CUDA_PATH, CUDA_PATH_Vxx_y). PATH is not searched here, so add
-// those folders for the duration of the load.
-bool LoadWhisper(const std::wstring &path)
+// Loads whisper.dll, ggml.dll and the ggml backends from the plugin's folder.
+// The backends (ggml-cpu-*.dll, ggml-cuda.dll, ...) are loaded at run time, so
+// a GPU backend whose runtime is missing is just skipped and the CPU is used.
+// ggml-cuda.dll needs cudart/cublas, found in the folder itself or in the CUDA
+// Toolkit (CUDA_PATH, CUDA_PATH_Vxx_y). ggml loads the backends with plain
+// LoadLibraryW, which does not search those folders, so load them here first
+// while the folders are added; ggml then gets the modules already loaded.
+bool LoadWhisper(const std::wstring &directory)
 {
 	std::vector<DLL_DIRECTORY_COOKIE> cookies;
 	auto add = [&](std::wstring dir) {
@@ -129,11 +133,28 @@ bool LoadWhisper(const std::wstring &path)
 		}
 		FreeEnvironmentStringsW(env);
 	}
-	HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
-		LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+	constexpr DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+	DWORD mode = 0;
+	SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode); // No dialog for a missing CUDA DLL
+	bool ok = LoadLibraryExW((directory + L"\\whisper.dll").c_str(), nullptr, flags) != nullptr;
+	WIN32_FIND_DATAW found;
+	HANDLE find = ok ? FindFirstFileW((directory + L"\\ggml-*.dll").c_str(), &found) : INVALID_HANDLE_VALUE;
+	if (find != INVALID_HANDLE_VALUE) {
+		do {
+			const std::wstring name(found.cFileName);
+			if (name != L"ggml-base.dll") // Loaded with whisper.dll
+				LoadLibraryExW((directory + L"\\" + name).c_str(), nullptr, flags); // A failure is skipped.
+		} while (FindNextFileW(find, &found));
+		FindClose(find);
+	}
 	for (auto cookie : cookies)
 		RemoveDllDirectory(cookie);
-	return module != nullptr;
+	if (ok) {
+		ggml_backend_load_all_from_path(Narrow(directory).c_str()); // UTF-8
+		ok = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) != nullptr;
+	}
+	SetThreadErrorMode(mode, nullptr);
+	return ok;
 }
 
 struct AbortState {
@@ -153,6 +174,7 @@ void Recognizer::Start(const RecognizerSettings &settings)
 		m_Result = {};
 		m_Result.Status = L"準備中";
 		m_Paused = false;
+		m_Running = false;
 	}
 	Reset();
 	m_Worker = std::thread(&Recognizer::Run, this, settings);
@@ -202,8 +224,8 @@ void Recognizer::SetPaused(bool paused)
 	// No overlap with the audio after the pause, so nothing repeats. Clearing it
 	// also hides the caption while paused.
 	m_Result.Last.clear();
-	// Keep an error message. It means that the worker has stopped.
-	if (m_Result.Status == L"認識中" || m_Result.Status == L"一時停止中")
+	// Keep a loading or error message.
+	if (m_Running)
 		m_Result.Status = ActiveStatus();
 	m_Dirty = true;
 	m_Changed.notify_one();
@@ -255,11 +277,10 @@ void Recognizer::Run(RecognizerSettings settings)
 {
 	whisper_context *ctx = nullptr;
 	try {
-		// whisper.dll is delay-loaded. Load it from the plugin's own folder so
-		// that its ggml*.dll dependencies resolve there too.
-		const auto dll = settings.Directory + L"\\whisper.dll";
-		if (!LoadWhisper(dll)) {
-			SetStatus(L"whisper.dll を読み込めません: " + dll);
+		// whisper.dll and ggml.dll are delay-loaded. Load them from the plugin's
+		// own folder so that their dependencies resolve there too.
+		if (!LoadWhisper(settings.Directory)) {
+			SetStatus(L"whisper.dll を読み込めません: " + settings.Directory + L"\\whisper.dll");
 		} else if (GetFileAttributesW(settings.Model.c_str()) == INVALID_FILE_ATTRIBUTES) {
 			SetStatus(L"モデルがありません: " + settings.Model);
 		} else {
@@ -273,13 +294,22 @@ void Recognizer::Run(RecognizerSettings settings)
 		}
 		if (ctx) {
 			{
+				// whisper.cpp uses the first GPU when asked to and one is available.
+				const bool gpu = settings.Gpu && (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)
+					|| ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU));
 				std::lock_guard lock(m_Mutex);
+				m_Device = gpu ? L" (GPU)" : L" (CPU)";
+				m_Running = true;
 				m_Result.Status = ActiveStatus();
 				m_Dirty = true;
 			}
 			Recognize(settings, ctx);
 		}
 	} catch (...) {
+		{
+			std::lock_guard lock(m_Mutex);
+			m_Running = false;
+		}
 		SetStatus(L"認識エラーのため停止しました");
 	}
 	if (ctx)

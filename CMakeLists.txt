@@ -20,6 +20,12 @@ endif()
 # folder, so TVTest does not need them next to TVTest.exe.
 # GPU backends are selected with the usual options, e.g. -DGGML_CUDA=ON.
 set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+# The backends are DLLs that the plugin loads at run time: without the CUDA
+# runtime ggml-cuda.dll is skipped and the CPU is used. The CPU backend is
+# built for several instruction sets, and the best one for the PC is picked.
+set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
@@ -42,15 +48,15 @@ set_target_properties(WhisperCaption PROPERTIES
 target_include_directories(WhisperCaption PRIVATE sdk)
 target_compile_definitions(WhisperCaption PRIVATE UNICODE _UNICODE)
 target_compile_options(WhisperCaption PRIVATE /utf-8 /W4)
-target_link_libraries(WhisperCaption PRIVATE whisper delayimp)
-target_link_options(WhisperCaption PRIVATE /DELAYLOAD:whisper.dll)
+target_link_libraries(WhisperCaption PRIVATE whisper ggml delayimp)
+target_link_options(WhisperCaption PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
 
 # Lay out build/Plugins exactly as TVTest's Plugins folder expects:
 #   Plugins/WhisperCaption.tvtp
 #   Plugins/WhisperCaption/whisper.dll, ggml*.dll
 set(WHISPERCAPTION_PLUGINS_DIR "${CMAKE_BINARY_DIR}/Plugins")
 set(runtime_dlls)
-foreach(target whisper ggml ggml-base ggml-cpu ggml-cuda ggml-vulkan ggml-blas)
+foreach(target whisper ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
     if(TARGET ${target})
         list(APPEND runtime_dlls "$<TARGET_FILE:${target}>")
     endif()
@@ -84,17 +90,34 @@ if(WHISPERCAPTION_BUILD_TESTS)
     )
 
     if(WHISPERCAPTION_TEST_MODEL)
-        add_test(NAME transcribe_jfk
-            COMMAND ${CMAKE_COMMAND}
-                -DHOST=$<TARGET_FILE:WhisperCaptionTestHost>
-                -DPLUGINS_DIR=${WHISPERCAPTION_PLUGINS_DIR}
-                -DWORK_DIR=${CMAKE_BINARY_DIR}/test
-                -DMODEL=${WHISPERCAPTION_TEST_MODEL}
-                -DWAV=${WHISPER_CPP_DIR}/samples/jfk.wav
-                -DEXPECT=country
-                -DLANGUAGE=en
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.cmake
-        )
-        set_tests_properties(transcribe_jfk PROPERTIES TIMEOUT 300)
+        # transcribe_jfk uses the GPU in a GPU build. transcribe_jfk_cpu hides
+        # the CUDA runtime, as on a PC without it, so the CPU must be used.
+        set(devices "")
+        if(GGML_CUDA)
+            set(devices gpu cpu)
+        endif()
+        if(NOT devices)
+            set(devices cpu)
+        endif()
+        foreach(device ${devices})
+            set(name transcribe_jfk)
+            if(GGML_CUDA AND device STREQUAL "cpu")
+                set(name transcribe_jfk_cpu)
+            endif()
+            add_test(NAME ${name}
+                COMMAND ${CMAKE_COMMAND}
+                    -DHOST=$<TARGET_FILE:WhisperCaptionTestHost>
+                    -DPLUGINS_DIR=${WHISPERCAPTION_PLUGINS_DIR}
+                    -DWORK_DIR=${CMAKE_BINARY_DIR}/test-${device}
+                    -DMODEL=${WHISPERCAPTION_TEST_MODEL}
+                    -DWAV=${WHISPER_CPP_DIR}/samples/jfk.wav
+                    -DEXPECT=country
+                    -DLANGUAGE=en
+                    -DDEVICE=${device}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.cmake
+            )
+            # The CPU is much slower with the large models.
+            set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
+        endforeach()
     endif()
 endif()
