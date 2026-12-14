@@ -32,7 +32,8 @@ if(NOT head STREQUAL "fffe")
 endif()
 file(STRINGS "${ini}" lines ENCODING UTF-16LE)
 foreach(expected "[Settings]" "Model=ggml-large-v3-turbo-q5_0.bin" "Language=ja" "Gpu=1"
-        "StepMs=1500" "LengthMs=10000" "SilenceLevel=100" "Overlay=1" "TranslateGemma=0" "MinimumCaptionMs=1800")
+        "StepMs=1500" "LengthMs=10000" "SilenceLevel=100" "Overlay=1" "TranslateGemma=0" "MinimumCaptionMs=1800"
+        "TranslationServerArgs=-c 2048 -np 1 -ngl 99 --jinja")
     list(FIND lines "${expected}" index)
     if(index EQUAL -1)
         message(FATAL_ERROR "WhisperCaption.ini lacks '${expected}'")

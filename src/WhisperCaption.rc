@@ -5,7 +5,7 @@
 
 LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
 
-IDD_SETTINGS DIALOGEX 0, 0, 280, 349
+IDD_SETTINGS DIALOGEX 0, 0, 280, 403
 STYLE DS_MODALFRAME | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "WhisperCaption の設定"
 FONT 9, "MS Shell Dlg", 0, 0, 0x1
@@ -40,7 +40,7 @@ BEGIN
     GROUPBOX        "表示", IDC_STATIC, 7, 200, 266, 28
     AUTOCHECKBOX    "TVTest の起動時に字幕を表示する", IDC_OVERLAY, 14, 213, 250, 10, WS_TABSTOP
 
-    GROUPBOX        "翻訳 (llama-server)", IDC_STATIC, 7, 233, 266, 88
+    GROUPBOX        "翻訳 (llama-server)", IDC_STATIC, 7, 233, 266, 142
     AUTOCHECKBOX    "確定した文を翻訳する", IDC_TRANSLATE, 14, 245, 110, 10, WS_TABSTOP
     AUTOCHECKBOX    "原文も併記する", IDC_BOTH, 140, 245, 120, 10, WS_TABSTOP
     LTEXT           "127.0.0.1 ポート:", IDC_STATIC, 14, 263, 68, 8
@@ -54,9 +54,18 @@ BEGIN
     LTEXT           "最低表示 (ms):", IDC_STATIC, 130, 301, 72, 8
     EDITTEXT        IDC_MINIMUM, 206, 299, 60, 14, ES_NUMBER | ES_AUTOHSCROLL
 
-    PUSHBUTTON      "既定値に戻す", IDC_DEFAULTS, 7, 328, 60, 14
-    DEFPUSHBUTTON   "OK", IDOK, 169, 328, 50, 14
-    PUSHBUTTON      "キャンセル", IDCANCEL, 223, 328, 50, 14
+    LTEXT           "自動起動:", IDC_STATIC, 14, 321, 70, 8
+    EDITTEXT        IDC_SERVER, 86, 319, 130, 14, ES_AUTOHSCROLL
+    PUSHBUTTON      "参照...", IDC_SERVER_BROWSE, 220, 318, 46, 14
+    LTEXT           "GGUF モデル:", IDC_STATIC, 14, 339, 70, 8
+    EDITTEXT        IDC_SERVER_MODEL, 86, 337, 130, 14, ES_AUTOHSCROLL
+    PUSHBUTTON      "参照...", IDC_SERVER_MODEL_BROWSE, 220, 336, 46, 14
+    LTEXT           "起動引数:", IDC_STATIC, 14, 357, 70, 8
+    EDITTEXT        IDC_SERVER_ARGS, 86, 355, 180, 14, ES_AUTOHSCROLL
+
+    PUSHBUTTON      "既定値に戻す", IDC_DEFAULTS, 7, 382, 60, 14
+    DEFPUSHBUTTON   "OK", IDOK, 169, 382, 50, 14
+    PUSHBUTTON      "キャンセル", IDCANCEL, 223, 382, 50, 14
 END
 
 // A message box shown with MsgShowDialog(), so that it follows TVTest's dark mode.

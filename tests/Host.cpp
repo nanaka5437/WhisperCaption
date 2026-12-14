@@ -238,8 +238,8 @@ static int SettingsTest()
 
 	// 1. The defaults are shown, and the models of the folder are listed.
 	//    An invalid value keeps the dialog open; then the edits are saved.
-	static bool refused;
-	refused = false;
+	static bool refused, serverRefused;
+	refused = serverRefused = false;
 	Script = [](HWND dialog) {
 		CHECK(Item(dialog, IDC_MODEL) == L"ggml-large-v3-turbo-q5_0.bin");
 		CHECK(Item(dialog, IDC_DIRECTORY).empty());
@@ -247,6 +247,8 @@ static int SettingsTest()
 		CHECK(!IsDlgButtonChecked(dialog, IDC_TRANSLATE));
 		CHECK(!IsDlgButtonChecked(dialog, IDC_GEMMA) && Item(dialog, IDC_MINIMUM) == L"1800");
 		CHECK(Item(dialog, IDC_TARGET) == L"ja" && Item(dialog, IDC_PORT) == L"8080");
+		CHECK(Item(dialog, IDC_SERVER).empty() && Item(dialog, IDC_SERVER_MODEL).empty());
+		CHECK(Item(dialog, IDC_SERVER_ARGS) == L"-c 2048 -np 1 -ngl 99 --jinja");
 		CHECK(Item(dialog, IDC_THREADS).empty());
 		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_LENGTH) == L"10000" && Item(dialog, IDC_SILENCE) == L"100");
 		CHECK(IsDlgButtonChecked(dialog, IDC_GPU) && IsDlgButtonChecked(dialog, IDC_OVERLAY));
@@ -270,12 +272,25 @@ static int SettingsTest()
 			SetDlgItemTextW(dialog, IDC_PORT, L"8181");
 			SetDlgItemTextW(dialog, IDC_THREADS, L"4");
 			CheckDlgButton(dialog, IDC_OVERLAY, BST_UNCHECKED);
+			// A server to start needs its model.
+			SetDlgItemTextW(dialog, IDC_SERVER, L"llama\\llama-server.exe");
+			SetDlgItemTextW(dialog, IDC_SERVER_ARGS, L"-c 4096");
 			Press(dialog, IDOK);
+			Script = [](HWND dialog) {
+				CHECK(GetFocus() == GetDlgItem(dialog, IDC_SERVER_MODEL));
+				serverRefused = true;
+				SetDlgItemTextW(dialog, IDC_SERVER_MODEL, L"D:\\models\\t.gguf");
+				Press(dialog, IDOK);
+			};
+			PostMessageW(dialog, WM_SCRIPT, 0, 0);
 		};
 		PostMessageW(dialog, WM_SCRIPT, 0, 0);
 	};
 	CHECK(settings() == TRUE);
-	CHECK(refused);
+	CHECK(refused && serverRefused);
+	CHECK(IniValue(ini, L"TranslationServer") == L"llama\\llama-server.exe");
+	CHECK(IniValue(ini, L"TranslationServerModel") == L"D:\\models\\t.gguf");
+	CHECK(IniValue(ini, L"TranslationServerArgs") == L"-c 4096");
 	CHECK(IniValue(ini, L"StepMs") == L"3000");
 	CHECK(IniValue(ini, L"Model") == L"b.bin");
 	CHECK(IniValue(ini, L"Language") == L"en");
@@ -297,8 +312,10 @@ static int SettingsTest()
 		CHECK(Item(dialog, IDC_STEP) == L"3000" && Item(dialog, IDC_MODEL) == L"b.bin");
 		CHECK(Item(dialog, IDC_THREADS) == L"4" && !IsDlgButtonChecked(dialog, IDC_OVERLAY));
 		CHECK(IsDlgButtonChecked(dialog, IDC_GEMMA) && Item(dialog, IDC_MINIMUM) == L"2300");
+		CHECK(Item(dialog, IDC_SERVER) == L"llama\\llama-server.exe" && Item(dialog, IDC_SERVER_ARGS) == L"-c 4096");
 		Press(dialog, IDC_DEFAULTS);
 		CHECK(!IsDlgButtonChecked(dialog, IDC_GEMMA) && Item(dialog, IDC_MINIMUM) == L"1800");
+		CHECK(Item(dialog, IDC_SERVER).empty() && Item(dialog, IDC_SERVER_ARGS) == L"-c 2048 -np 1 -ngl 99 --jinja");
 		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_THREADS).empty());
 		Press(dialog, IDCANCEL);
 	};

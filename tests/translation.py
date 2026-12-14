@@ -1,62 +1,152 @@
-"""Run with python tests/translation.py build [--failure] [--both] [--gemma] after a model-enabled build."""
+"""Run with python tests/translation.py build [--failure] [--both] [--gemma] [--launch] after a model-enabled build.
+
+--launch lets the plugin start this script as its llama-server (--serve mode), and
+checks the command line it gets and that the server is gone when the plugin stops.
+With --failure as well, the server exits at once, and the captions stay untranslated.
+"""
 import json
+import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-build = Path(sys.argv[1]).resolve()
 failure = "--failure" in sys.argv
 both = "--both" in sys.argv
 gemma = "--gemma" in sys.argv
-cache = dict(line.strip().split("=", 1) for line in
-             (build / "CMakeCache.txt").read_text(encoding="utf8").splitlines()
-             if ":PATH=" in line or ":FILEPATH=" in line)
-model = cache["WHISPERCAPTION_TEST_MODEL:FILEPATH"]
-wav = Path(cache["WHISPER_CPP_DIR:PATH"]) / "samples/jfk.wav"
-sources = []
+launch = "--launch" in sys.argv
+LOG = "WHISPERCAPTION_MOCK_LOG"
 
 
-class Server(BaseHTTPRequestHandler):
-    def do_POST(self):
-        assert self.path == "/v1/chat/completions"
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert body["model"] == "mock" and body["stream"] is False
-        text = body["messages"][-1]["content"]
-        if gemma:
-            assert body["chat_template_kwargs"] == {"source_lang_code": "en", "target_lang_code": "ja"}
-            assert "Translate the following" not in text
+def handler(record, started=0.0):
+    class Server(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, data):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            # Like llama-server while it loads the model.
+            assert self.path == "/health"
+            loading = time.monotonic() - started < 1.0
+            self.reply(503 if loading else 200, b'{"status":"loading model"}' if loading else b'{"status":"ok"}')
+
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert body["model"] == "mock" and body["stream"] is False
+            text = body["messages"][-1]["content"]
+            if gemma:
+                assert body["chat_template_kwargs"] == {"source_lang_code": "en", "target_lang_code": "ja"}
+                assert "Translate the following" not in text
+            else:
+                assert "into ja" in text and "chat_template_kwargs" not in body
+            record(text)
+            translated = "翻訳テスト mock-result" if "country" in text else "翻訳テスト"
+            reply = {"choices": [{"message": {"content": translated}}]}
+            self.reply(200, b"{}" if failure else json.dumps(reply).encode())
+    return Server
+
+
+def serve(argv):
+    """Started by the plugin: script --serve [flags] -m model --host h --port p --alias a."""
+    log = Path(os.environ[LOG])
+
+    def record(entry):
+        with log.open("a", encoding="utf8") as file:
+            file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    record({"argv": argv})
+    if failure:
+        sys.exit(1)  # As llama-server does with a model it cannot load.
+    option = lambda name: argv[argv.index(name) + 1]
+    handle = handler(lambda source: record({"source": source}), time.monotonic())
+    with ThreadingHTTPServer((option("--host"), int(option("--port"))), handle) as server:
+        server.serve_forever()
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def listening(port):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def main():
+    build = Path(sys.argv[1]).resolve()
+    cache = dict(line.strip().split("=", 1) for line in
+                 (build / "CMakeCache.txt").read_text(encoding="utf8").splitlines()
+                 if ":PATH=" in line or ":FILEPATH=" in line)
+    model = cache["WHISPERCAPTION_TEST_MODEL:FILEPATH"]
+    wav = Path(cache["WHISPER_CPP_DIR:PATH"]) / "samples/jfk.wav"
+    sources = []
+    with tempfile.TemporaryDirectory(dir=build) as tmp:
+        work = Path(tmp)
+        shutil.copytree(build / "Plugins", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.bin"))
+        settings = (f"[Settings]\nModel={model}\nLanguage=en\nTranslate=1\nTranslateGemma={int(gemma)}\n"
+                    f"TranslationModel=mock\nShowOriginal={int(both)}\n")
+        env = dict(os.environ)
+        server = None
+        if launch:
+            port = free_port()
+            log = work / "mock.log"
+            env[LOG] = str(log)
+            flags = " ".join(flag for flag in ("--failure", "--both", "--gemma") if flag in sys.argv)
+            # The script path is quoted in ServerArgs, as a user would quote a path with spaces.
+            settings += (f"TranslationPort={port}\nTranslationServer={sys.executable}\n"
+                         f"TranslationServerModel={model}\n"
+                         f'TranslationServerArgs=-u "{Path(__file__).resolve()}" --serve {flags}\n')
         else:
-            assert "into ja" in text and "chat_template_kwargs" not in body
-        sources.append(text)
-        translated = "翻訳テスト mock-result" if "country" in text else "翻訳テスト"
-        reply = {"choices": [{"message": {"content": translated}}]}
-        data = b"{}" if failure else json.dumps(reply).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler(sources.append))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            port = server.server_port
+            settings += f"TranslationPort={port}\n"
+        (work / "WhisperCaption.ini").write_text(settings, encoding="utf-16")
+        result = subprocess.run([build / "WhisperCaptionTestHost.exe", wav,
+                                 "country" if failure else "mock-result", "mock"], cwd=work, env=env,
+                                stderr=subprocess.PIPE, timeout=1200)
+        sys.stderr.buffer.write(result.stderr)
+        if server:
+            server.shutdown()
+        result.check_returncode()
+        if launch:
+            entries = [json.loads(line) for line in log.read_text(encoding="utf8").splitlines()]
+            argv = entries[0]["argv"]
+            sys.stderr.write(f"server argv: {argv}\n")
+            assert argv[argv.index("-m") + 1] == model
+            assert argv[argv.index("--host") + 1] == "127.0.0.1"
+            assert argv[argv.index("--port") + 1] == str(port)
+            assert argv[argv.index("--alias") + 1] == "mock"
+            sources = [entry["source"] for entry in entries if "source" in entry]
+            # The plugin stopped the server when it was disabled.
+            assert not listening(port), "llama-server is still running"
+        if launch and failure:
+            assert not sources  # The host checked the 翻訳失敗 status and the untranslated history.
+        else:
+            assert any("country" in source for source in sources)
+        if not failure:
+            assert "翻訳テスト".encode() in result.stderr
+            history = result.stderr.split(b"history: ", 1)[1]
+            assert (b"country" in history) == both
 
 
-with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server, tempfile.TemporaryDirectory(dir=build) as tmp:
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    work = Path(tmp)
-    shutil.copytree(build / "Plugins", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.bin"))
-    (work / "WhisperCaption.ini").write_text(
-        f"[Settings]\nModel={model}\nLanguage=en\nTranslate=1\nTranslateGemma={int(gemma)}\nTranslationModel=mock\n"
-        f"TranslationPort={server.server_port}\nShowOriginal={int(both)}\n", encoding="utf-16")
-    result = subprocess.run([build / "WhisperCaptionTestHost.exe", wav,
-                             "country" if failure else "mock-result", "mock"], cwd=work,
-                            stderr=subprocess.PIPE, timeout=1200)
-    sys.stderr.buffer.write(result.stderr)
-    result.check_returncode()
-    assert any("country" in source for source in sources)
-    if not failure:
-        assert "翻訳テスト".encode() in result.stderr
-        history = result.stderr.split(b"history: ", 1)[1]
-        assert (b"country" in history) == both
-    server.shutdown()
+if __name__ == "__main__":
+    if "--serve" in sys.argv:
+        serve(sys.argv[sys.argv.index("--serve") + 1:])
+    else:
+        main()

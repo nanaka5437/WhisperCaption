@@ -28,3 +28,8 @@
 #define IDC_MINIMUM           1019
 #define IDC_MESSAGE_ICON      1020
 #define IDC_MESSAGE_TEXT      1021
+#define IDC_SERVER            1022
+#define IDC_SERVER_BROWSE     1023
+#define IDC_SERVER_MODEL      1024
+#define IDC_SERVER_MODEL_BROWSE 1025
+#define IDC_SERVER_ARGS       1026

@@ -22,11 +22,16 @@ struct Transcript {
 	size_t OverlayStart = 0;
 };
 
+class TranslationServer; // Translator.cpp
+
 struct TranslationSettings {
 	bool Enabled = false, Both = false, TranslateGemma = false;
 	int MinimumMs = 1800;
 	int Port = 8080;
 	std::wstring Model = L"local", Target = L"ja";
+	// Empty Server: connect to a llama-server that is already running.
+	// Otherwise the plugin starts it with ServerModel and ServerArgs, and stops it.
+	std::wstring Server, ServerModel, ServerArgs = L"-c 2048 -np 1 -ngl 99 --jinja";
 	bool operator==(const TranslationSettings &) const = default;
 };
 
@@ -56,7 +61,9 @@ public:
 	bool Poll(Transcript &result);
 
 private:
+	static constexpr wchar_t ServerFailed[] = L" / 翻訳失敗（サーバー起動失敗・原文）";
 	void Translate(TranslationSettings settings);
+	bool StartServer(const TranslationSettings &settings, TranslationServer &server, bool http);
 	void Publish(Transcript::Cue cue, unsigned epoch);
 	struct Pending {
 		Transcript::Cue Cue;

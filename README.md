@@ -75,13 +75,21 @@ TVTest のプラグインメニューで WhisperCaption を有効にし、パネ
 
 確定した字幕を同じ PC 上の [llama-server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) に送り、OpenAI 互換の `/v1/chat/completions` で翻訳できます。既定では無効です。音声は送信しません。
 
-1. 通常のチャット形式で翻訳指示を受け付ける GGUF モデルを用意し、別途サーバーを起動します。例は `llama-server.exe -m "D:\models\model.gguf" --host 127.0.0.1 --port 8080 --alias local` です。
+1. 通常のチャット形式で翻訳指示を受け付ける GGUF モデルを用意します。サーバーはプラグインに起動させるか（下記「サーバーの自動起動」）、別途起動します。別途起動する例は `llama-server.exe -m "D:\models\model.gguf" --host 127.0.0.1 --port 8080 --alias local` です。
 2. 英語音声を日本語に訳す場合、プラグイン設定の「言語」を `en` にし、「確定した文を翻訳する」をオンにします。翻訳先は `ja`、ポートは `8080`、モデル名は `local` です。ポートとモデル名はサーバーの設定に合わせてください。
 3. 「原文も併記する」をオンにすると、上段に原文、下段に訳文を表示します。途中結果の原文はパネルだけに表示します。
 
 翻訳は確定した字幕ごとに順番に実行します。履歴と TXT・SRT・WebVTT には処理済みの字幕が表示設定に従って入ります。時刻は元の発話のものです。翻訳待ちの文は保存されません。選局やクリアで処理待ちの文と古い応答を破棄します。
 
 接続失敗、タイムアウト（10 秒）、応答形式の不備がある場合は「翻訳失敗（原文）」と表示し、その文は原文で残します。処理待ちが 4 件を超えると古い分は原文で残します。接続先は `127.0.0.1` 固定で認証には対応していません。専用の入力テンプレートが必要なモデルは、サーバー側で調整が必要な場合があります。
+
+### サーバーの自動起動
+
+設定の「自動起動」に `llama-server.exe` のパス、「GGUF モデル」にモデルのパスを指定すると、翻訳の開始時（プラグインの有効化、認識設定の変更）にプラグインがサーバーを起動し、無効化や TVTest の終了で止めます。TVTest が異常終了した場合もサーバーは終了します（ジョブオブジェクトを使用）。「自動起動」が空欄なら起動せず、起動済みのサーバーに接続します。
+
+起動時のコマンドラインは `"llama-server.exe" <起動引数> -m "<モデル>" --host 127.0.0.1 --port <ポート> --alias "<モデル名>"` です。「起動引数」の既定は `-c 2048 -np 1 -ngl 99 --jinja` で、`-m`、`--host`、`--port`、`--alias` はプラグインの指定が優先されます。サーバーはウィンドウなし・通常より低い優先度で動き、出力は `%TEMP%\WhisperCaption-llama-server.log` に書かれます（起動ごとに上書き）。
+
+モデルの読み込み中は状態欄に「翻訳サーバー起動中」と表示し、その間に確定した字幕は原文のまま出します。サーバーが途中で終了した場合や 5 分以内に準備ができない場合は「翻訳失敗（サーバー起動失敗・原文）」と表示し、以降の字幕は原文で残します。原因はログで確認してください。同じポートで別のサーバーが動いている場合は、そちらに接続します。
 
 ### TranslateGemma を使う場合
 
@@ -91,7 +99,7 @@ TVTest のプラグインメニューで WhisperCaption を有効にし、パネ
 llama-server.exe -m "D:\models\translategemma-4b-it-Q4_K_M.gguf" --jinja --alias local --host 127.0.0.1 --port 18081 -c 2048 -np 1 -ngl 99
 ```
 
-設定例では「確定した文を翻訳する」と「TranslateGemma 専用」を両方オンにし、ポートを `18081` にします。原文をそのまま送り、`chat_template_kwargs` で翻訳元と翻訳先を指定します。翻訳元には Whisper の認識言語（`auto` のときはその区間の判定結果）を使います。英語の番組では `en` 固定がおすすめです。
+設定例では「確定した文を翻訳する」と「TranslateGemma 専用」を両方オンにし、ポートを `18081` にします。自動起動する場合は「自動起動」と「GGUF モデル」を指定し、「起動引数」は既定のままで上と同じ起動になります。原文をそのまま送り、`chat_template_kwargs` で翻訳元と翻訳先を指定します。翻訳元には Whisper の認識言語（`auto` のときはその区間の判定結果）を使います。英語の番組では `en` 固定がおすすめです。
 
 ### 翻訳時の区切りと表示時間
 
@@ -140,6 +148,12 @@ TranslationModel=local
 TargetLanguage=ja
 ; 翻訳時に原文も併記
 ShowOriginal=0
+; llama-server.exe のパス。指定すると翻訳の開始時に起動し、終了時に止めます。相対パスは Directory からの位置
+;TranslationServer=D:\llama.cpp\llama-server.exe
+; 起動するときの GGUF モデル
+;TranslationServerModel=D:\models\translategemma-4b-it-Q4_K_M.gguf
+; 起動するときの追加の引数。-m、--host、--port、--alias はプラグインが付けます
+TranslationServerArgs=-c 2048 -np 1 -ngl 99 --jinja
 ```
 
 ## 仕組みと注意点
@@ -187,7 +201,11 @@ python tests/translation.py build
 python tests/translation.py build --both
 python tests/translation.py build --failure
 python tests/translation.py build --gemma --both
+python tests/translation.py build --launch
+python tests/translation.py build --launch --failure
 ```
+
+`--launch` はスクリプト自身を llama-server の代わりにプラグインに起動させ、コマンドライン、読み込み待ち、無効化時の終了を確認します。
 
 ## ファイル構成
 

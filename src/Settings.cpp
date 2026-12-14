@@ -104,6 +104,9 @@ void Show(HWND dialog, const SettingsDialog &self, const PluginSettings &s)
 	SetDlgItemInt(dialog, IDC_PORT, t.Port, FALSE);
 	SetDlgItemTextW(dialog, IDC_ALIAS, t.Model.c_str());
 	SetDlgItemTextW(dialog, IDC_TARGET, t.Target.c_str());
+	SetDlgItemTextW(dialog, IDC_SERVER, t.Server.c_str());
+	SetDlgItemTextW(dialog, IDC_SERVER_MODEL, t.ServerModel.c_str());
+	SetDlgItemTextW(dialog, IDC_SERVER_ARGS, t.ServerArgs.c_str());
 	SetDlgItemTextW(dialog, IDC_LANGUAGE, s.Language.c_str());
 	SetDlgItemTextW(dialog, IDC_THREADS, s.Threads ? std::to_wstring(s.Threads).c_str() : L"");
 	CheckDlgButton(dialog, IDC_GPU, s.Gpu ? BST_CHECKED : BST_UNCHECKED);
@@ -144,7 +147,7 @@ bool Read(HWND dialog, PluginSettings &s)
 	t.Target = GetText(dialog, IDC_TARGET);
 	if (!ReadNumber(dialog, IDC_PORT, {1, 65535}, t.Port))
 		return false;
-	if (t.Model.empty() || t.Model.size() >= MAX_PATH) {
+	if (t.Model.empty() || t.Model.size() >= MAX_PATH || t.Model.find(L'"') != std::wstring::npos) {
 		Refuse(dialog, IDC_ALIAS, L"llama-server のモデル名を入力してください。");
 		return false;
 	}
@@ -153,6 +156,21 @@ bool Read(HWND dialog, PluginSettings &s)
 		Refuse(dialog, IDC_TARGET, L"ja、en などの言語コードを入力してください。");
 		return false;
 	}
+	// The plugin quotes the paths on the command line, so they cannot contain
+	// quotes. The arguments are passed as they are.
+	auto readServer = [&](int id, std::wstring &value, bool required, const wchar_t *message) {
+		value = GetText(dialog, id);
+		if ((required && value.empty()) || value.size() >= MAX_PATH
+				|| (id != IDC_SERVER_ARGS && value.find(L'"') != std::wstring::npos)) {
+			Refuse(dialog, id, message);
+			return false;
+		}
+		return true;
+	};
+	if (!readServer(IDC_SERVER, t.Server, false, L"llama-server.exe のパスを入力してください。空欄なら起動しません。")
+			|| !readServer(IDC_SERVER_MODEL, t.ServerModel, !t.Server.empty(), L"翻訳に使う GGUF モデルのパスを入力してください。")
+			|| !readServer(IDC_SERVER_ARGS, t.ServerArgs, false, L"引数が長すぎます。"))
+		return false;
 	s.Gpu = IsDlgButtonChecked(dialog, IDC_GPU) == BST_CHECKED;
 	s.Overlay = IsDlgButtonChecked(dialog, IDC_OVERLAY) == BST_CHECKED;
 	return true;
@@ -178,6 +196,23 @@ void BrowseModel(HWND dialog, const SettingsDialog &self)
 			&& path.find(L'\\', prefix.size()) == std::wstring::npos)
 		path.erase(0, prefix.size());
 	SetDlgItemTextW(dialog, IDC_MODEL, path.c_str());
+}
+
+// For llama-server and its model. Stored as chosen, with the full path.
+void BrowseFile(HWND dialog, int id, const wchar_t *filter)
+{
+	wchar_t file[MAX_PATH] = L"";
+	const auto current = GetText(dialog, id);
+	if (current.size() < MAX_PATH)
+		wcscpy_s(file, current.c_str());
+	OPENFILENAMEW open{sizeof(open)};
+	open.hwndOwner = dialog;
+	open.lpstrFile = file;
+	open.nMaxFile = MAX_PATH;
+	open.lpstrFilter = filter;
+	open.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+	if (GetOpenFileNameW(&open))
+		SetDlgItemTextW(dialog, id, file);
 }
 
 void BrowseDirectory(HWND dialog, const SettingsDialog &self)
@@ -228,6 +263,9 @@ void PluginSettings::Load(const std::wstring &ini)
 	Translation.Port = Clamp(number(L"TranslationPort", 8080), {1, 65535});
 	Translation.Model = text(L"TranslationModel", defaults.Translation.Model);
 	Translation.Target = text(L"TargetLanguage", defaults.Translation.Target);
+	Translation.Server = text(L"TranslationServer", L"");
+	Translation.ServerModel = text(L"TranslationServerModel", L"");
+	Translation.ServerArgs = text(L"TranslationServerArgs", defaults.Translation.ServerArgs);
 	Language = text(L"Language", defaults.Language);
 	Threads = number(L"Threads", 0);
 	if (Threads)
@@ -255,6 +293,9 @@ bool PluginSettings::Save(const std::wstring &ini) const
 	ok &= write(L"TranslationPort", std::to_wstring(Translation.Port));
 	ok &= write(L"TranslationModel", Translation.Model);
 	ok &= write(L"TargetLanguage", Translation.Target);
+	ok &= write(L"TranslationServer", Translation.Server);
+	ok &= write(L"TranslationServerModel", Translation.ServerModel);
+	ok &= write(L"TranslationServerArgs", Translation.ServerArgs);
 	ok &= write(L"Language", Language);
 	ok &= write(L"Threads", Threads ? std::to_wstring(Threads) : L"");
 	ok &= write(L"Gpu", Gpu ? L"1" : L"0");
@@ -271,6 +312,9 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 	s.Directory = Directory.empty() ? defaultDirectory : Directory;
 	s.Model = IsRelativePath(Model) ? s.Directory + L"\\" + Model : Model;
 	s.Translation = Translation;
+	for (auto *path : {&s.Translation.Server, &s.Translation.ServerModel})
+		if (!path->empty() && IsRelativePath(*path))
+			*path = s.Directory + L"\\" + *path;
 	s.Language.clear();
 	for (wchar_t c : Language) { // Language codes are ASCII ("ja", "en", "auto").
 		if (c < 0x80)
@@ -319,7 +363,13 @@ void CreateDefaultIni(const std::wstring &path)
 		L"Translate=0\r\nTranslationPort=8080\r\nTranslationModel=local\r\n"
 		L"; TranslateGemma 専用モード (1 で有効)\r\nTranslateGemma=0\r\n"
 		L"; 翻訳字幕の最低表示時間 (ms、0～5000)\r\nMinimumCaptionMs=1800\r\n"
-		L"TargetLanguage=ja\r\nShowOriginal=0\r\n";
+		L"TargetLanguage=ja\r\nShowOriginal=0\r\n"
+		L"; llama-server.exe のパス。指定すると翻訳の開始時に起動し、終了時に止めます。相対パスは Directory からの位置\r\n"
+		L";TranslationServer=D:\\llama.cpp\\llama-server.exe\r\n"
+		L"; 起動するときの GGUF モデル\r\n"
+		L";TranslationServerModel=D:\\models\\translategemma-4b-it-Q4_K_M.gguf\r\n"
+		L"; 起動するときの追加の引数。-m、--host、--port、--alias はプラグインが付けます\r\n"
+		L"TranslationServerArgs=-c 2048 -np 1 -ngl 99 --jinja\r\n";
 	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
 		CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
@@ -379,6 +429,10 @@ INT_PTR CALLBACK SettingsDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, 
 	case WM_INITDIALOG: {
 		for (auto language : {L"ja", L"en", L"auto", L"zh", L"ko"})
 			SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language));
+		SendDlgItemMessageW(dialog, IDC_SERVER, EM_SETCUEBANNER, TRUE,
+			reinterpret_cast<LPARAM>(L"空欄: 起動済みのサーバーに接続"));
+		for (int id : {IDC_SERVER, IDC_SERVER_MODEL, IDC_SERVER_ARGS})
+			SendDlgItemMessageW(dialog, id, EM_SETLIMITTEXT, MAX_PATH - 1, 0);
 		const auto hint = L"既定: " + self.DefaultDirectory;
 		SendDlgItemMessageW(dialog, IDC_DIRECTORY, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hint.c_str()));
 		SendDlgItemMessageW(dialog, IDC_THREADS, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"自動"));
@@ -391,6 +445,12 @@ INT_PTR CALLBACK SettingsDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, 
 		switch (LOWORD(wp)) {
 		case IDC_MODEL_BROWSE:
 			BrowseModel(dialog, self);
+			return TRUE;
+		case IDC_SERVER_BROWSE:
+			BrowseFile(dialog, IDC_SERVER, L"llama-server (llama-server.exe)\0llama-server.exe\0実行ファイル (*.exe)\0*.exe\0");
+			return TRUE;
+		case IDC_SERVER_MODEL_BROWSE:
+			BrowseFile(dialog, IDC_SERVER_MODEL, L"GGUF モデル (*.gguf)\0*.gguf\0すべてのファイル\0*.*\0");
 			return TRUE;
 		case IDC_DIRECTORY_BROWSE:
 			BrowseDirectory(dialog, self);
