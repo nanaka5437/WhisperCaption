@@ -148,6 +148,10 @@ int main(int argc, char **argv)
 	panel.ItemRect = {0, 0, 500, 300};
 	panel.hwndParent = param.hwndApp;
 	CHECK(Event(EVENT_PANELITEM_NOTIFY, reinterpret_cast<LPARAM>(&panel), 0, EventData));
+	// A history box two lines high, so that it scrolls.
+	HWND edit = GetDlgItem(panel.hwndItem, 102);
+	MoveWindow(edit, 0, 30, 500, 40, TRUE);
+	auto firstLine = [&] { return SendMessage(edit, EM_GETFIRSTVISIBLELINE, 0, 0); };
 	CHECK(PanelShown == 0);
 	CHECK(Event(EVENT_PLUGINENABLE, TRUE, 0, EventData) && Audio);
 	CHECK(PanelShown == 1);
@@ -197,6 +201,7 @@ int main(int argc, char **argv)
 		sawPartial = false;
 		const auto history = transcribe();
 		CHECK(history.rfind(L"0:00:", 0) == 0); // Session time stamp
+		CHECK(firstLine() > 0); // Follows the end while it is shown
 		fprintf(stderr, "session %d ok (partial seen: %s)\n", session, sawPartial ? "yes" : "no");
 	}
 
@@ -213,13 +218,20 @@ int main(int argc, char **argv)
 	CHECK(!sawPartial && Text(panel.hwndItem, 102) == before);
 	fprintf(stderr, "pause ok\n");
 
-	// Resume: recognition continues in the same session.
+	// Resume: recognition continues in the same session. Reading the start of
+	// the history with some text selected, which new lines must not disturb.
+	SendMessage(edit, WM_VSCROLL, SB_TOP, 0);
+	SendMessage(edit, EM_SETSEL, 3, 9);
+	CHECK(firstLine() == 0);
 	SendMessage(pause, BM_CLICK, 0, 0);
 	Pump(200);
 	CHECK(Text(panel.hwndItem, 101) == L"認識中");
 	CHECK(Text(panel.hwndItem, 107) == L"一時停止");
 	const auto after = transcribe();
 	CHECK(after.rfind(before, 0) == 0);
+	DWORD start = 0, end = 0;
+	SendMessage(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+	CHECK(firstLine() == 0 && start == 3 && end == 9);
 	// The paused time (over 10 s of speech and silence) counts in the time stamps.
 	const auto added = after.substr(before.size());
 	Print("resumed at", added.substr(0, 11));

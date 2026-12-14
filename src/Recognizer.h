@@ -13,6 +13,8 @@ struct Transcript {
 	};
 	std::vector<Cue> Cues;
 	std::wstring History, Last, Partial, Status;
+	// Changes when the history is cleared. Within a session History only grows.
+	unsigned Session = 0;
 };
 
 struct RecognizerSettings {

@@ -168,6 +168,7 @@ void Recognizer::Reset()
 	auto status = std::move(m_Result.Status);
 	m_Result = {};
 	m_Result.Status = std::move(status);
+	m_Result.Session = m_Generation;
 	m_Dirty = true;
 	m_Changed.notify_one();
 }

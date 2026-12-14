@@ -94,6 +94,9 @@ class WhisperCaption final : public TVTest::CTVTestPlugin {
 	// The panel follows TVTest's panel colors, so it is dark in dark mode.
 	COLORREF m_PanelText = 0, m_PanelBack = 0;
 	HBRUSH m_PanelBrush = nullptr;
+	// What the history edit shows: m_Text.History up to this length, of this session.
+	unsigned m_ShownSession = ~0u;
+	size_t m_ShownLength = 0;
 	bool m_Dark = false;
 
 public:
@@ -338,6 +341,8 @@ private:
 		};
 		control(Status, L"STATIC", L"", SS_CENTERIMAGE);
 		control(History, L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
+		SendDlgItemMessageW(hwnd, History, EM_SETLIMITTEXT, 0, 0); // No 32K limit on the history
+		m_ShownSession = ~0u;
 		control(Partial, L"STATIC", L"", SS_NOPREFIX);
 		// Owner-drawn: the themed controls ignore the panel colors.
 		control(Overlay, L"BUTTON", L"字幕", BS_OWNERDRAW | WS_TABSTOP);
@@ -455,14 +460,43 @@ private:
 		const wchar_t *pause = m_Paused ? L"再開" : L"一時停止";
 		if (GetLabel(GetDlgItem(m_Panel, Pause)) != pause) // Avoid redrawing on every update.
 			SetDlgItemTextW(m_Panel, Pause, pause);
+		UpdateHistory();
+	}
+
+	// Appends only the new lines, so that a long history stays cheap to update.
+	// Follows the end only when it was already shown, and keeps the selection,
+	// so that older lines can be read and copied while recognition goes on.
+	void UpdateHistory()
+	{
 		HWND edit = GetDlgItem(m_Panel, History);
+		const auto &history = m_Text.History;
+		if (m_Text.Session != m_ShownSession || history.size() < m_ShownLength) {
+			SetWindowTextW(edit, history.c_str());
+			SendMessage(edit, WM_VSCROLL, SB_BOTTOM, 0);
+			m_ShownSession = m_Text.Session;
+			m_ShownLength = history.size();
+			return;
+		}
+		if (history.size() == m_ShownLength)
+			return;
+		SCROLLINFO scroll{sizeof(scroll), SIF_POS | SIF_PAGE | SIF_RANGE};
+		const bool bottom = !GetScrollInfo(edit, SB_VERT, &scroll)
+			|| scroll.nPos + static_cast<int>(scroll.nPage) > scroll.nMax;
 		DWORD start, end;
 		SendMessage(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-		if (GetFocus() != edit || start == end || m_Text.History.empty()) {
-			SetWindowTextW(edit, m_Text.History.c_str());
-			SendMessage(edit, EM_SETSEL, GetWindowTextLengthW(edit), -1);
-			SendMessage(edit, EM_SCROLLCARET, 0, 0);
-		}
+		const auto first = SendMessage(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+		SendMessage(edit, WM_SETREDRAW, FALSE, 0);
+		const int length = GetWindowTextLengthW(edit);
+		SendMessage(edit, EM_SETSEL, length, length);
+		SendMessage(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(history.c_str() + m_ShownLength));
+		SendMessage(edit, EM_SETSEL, start, end);
+		if (bottom)
+			SendMessage(edit, WM_VSCROLL, SB_BOTTOM, 0);
+		else
+			SendMessage(edit, EM_LINESCROLL, 0, first - SendMessage(edit, EM_GETFIRSTVISIBLELINE, 0, 0));
+		SendMessage(edit, WM_SETREDRAW, TRUE, 0);
+		InvalidateRect(edit, nullptr, TRUE);
+		m_ShownLength = history.size();
 	}
 
 	static BOOL CALLBACK FindVideo(HWND child, LPARAM result)
@@ -579,10 +613,6 @@ private:
 			}
 			case WM_COMMAND:
 				switch (LOWORD(wp)) {
-				case History:
-					if (HIWORD(wp) == EN_KILLFOCUS)
-						self->RefreshPanel();
-					break;
 				case Overlay:
 					// An owner-drawn button reports a quick second click as a double click.
 					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED) {
