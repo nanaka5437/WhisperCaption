@@ -57,11 +57,20 @@ public:
 	// While paused, audio is dropped and the history is kept. Time stamps
 	// after resuming include the paused time.
 	void SetPaused(bool paused);
+	// Starts or stops the translation (and the llama-server it started) as
+	// settings.Enabled says, keeping the recognition and the history.
+	// Captions waiting for translation are shown untranslated.
+	void SetTranslation(const TranslationSettings &settings);
 	void Push(const short *data, size_t frames, int channels);
 	bool Poll(Transcript &result);
 
 private:
+	static constexpr wchar_t ServerStarting[] = L" / 翻訳サーバー起動中";
 	static constexpr wchar_t ServerFailed[] = L" / 翻訳失敗（サーバー起動失敗・原文）";
+	void StopTranslator();
+	// Written under m_Mutex. m_Translating: committed captions go to m_Pending.
+	// m_TranslatorStop: the translation thread is asked to end.
+	std::atomic<bool> m_Translating{false}, m_TranslatorStop{false};
 	void Translate(TranslationSettings settings);
 	bool StartServer(const TranslationSettings &settings, TranslationServer &server, bool http);
 	void Publish(Transcript::Cue cue, unsigned epoch);

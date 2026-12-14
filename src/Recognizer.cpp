@@ -196,6 +196,8 @@ void Recognizer::Start(const RecognizerSettings &settings)
 		m_Result.Status = L"準備中";
 		m_Paused = false;
 		m_Running = false;
+		m_Translating = settings.Translation.Enabled;
+		m_TranslatorStop = false;
 	}
 	Reset();
 	try {
@@ -206,6 +208,58 @@ void Recognizer::Start(const RecognizerSettings &settings)
 		Stop();
 		throw;
 	}
+}
+
+void Recognizer::SetTranslation(const TranslationSettings &settings)
+{
+	if (settings.Enabled == m_Translating)
+		return;
+	if (!settings.Enabled) {
+		StopTranslator();
+		return;
+	}
+	{
+		std::lock_guard lock(m_Mutex);
+		if (m_Stop)
+			return; // Not recognizing: Start() applies the setting.
+		m_Translating = true;
+		m_TranslatorStop = false;
+		// At once, before the thread starts the server.
+		if (!settings.Server.empty()) {
+			m_TranslationStatus = ServerStarting;
+			m_Dirty = true;
+		}
+	}
+	try {
+		m_Translator = std::thread(&Recognizer::Translate, this, settings);
+	} catch (...) {
+		std::lock_guard lock(m_Mutex);
+		m_Translating = false;
+		while (!m_Pending.empty()) {
+			Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
+			m_Pending.pop_front();
+		}
+	}
+}
+
+void Recognizer::StopTranslator()
+{
+	{
+		std::lock_guard lock(m_Mutex);
+		m_Translating = false; // From now on captions are published as they are.
+		m_TranslatorStop = true;
+		m_Queued.notify_one();
+	}
+	// Also waits for a llama-server it started to end.
+	if (m_Translator.joinable())
+		m_Translator.join();
+	std::lock_guard lock(m_Mutex);
+	while (!m_Pending.empty()) {
+		Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
+		m_Pending.pop_front();
+	}
+	m_TranslationStatus.clear();
+	m_Dirty = true;
 }
 
 void Recognizer::Reset()
@@ -458,7 +512,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			return window.size() > samples && Rms(window.data() + window.size() - samples,
 				window.data() + window.size()) < std::max(settings.SilenceLevel, level * 0.35f);
 		};
-		const bool translating = settings.Translation.Enabled;
+		// Read once per window. The panel can switch translation at any time.
+		const bool translating = m_Translating;
 		// At short intervals, allow one more inference when a hard cut would
 		// leave a fraction of a spoken word in the next window.
 		const bool grace = translating && step <= SampleRate
@@ -529,7 +584,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 				if (cue.Text == m_LastSource)
 					continue;
 				m_LastSource = cue.Text;
-				if (settings.Translation.Enabled) {
+				if (m_Translating) { // Under the lock, so that the translation thread is running.
 					m_Pending.push_back({std::move(cue), epoch, language});
 					m_Queued.notify_one();
 				} else {

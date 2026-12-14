@@ -482,6 +482,33 @@ int main(int argc, char **argv)
 		const bool fallback = expected == L"country";
 		CHECK((history.find(L"翻訳テスト") == std::wstring::npos) == fallback);
 		CHECK((Text(panel.hwndItem, 101).find(L"翻訳失敗") != std::wstring::npos) == fallback);
+		if (!fallback) {
+			// The 翻訳 check box: switched off, the history stays and the next
+			// caption is the source. It is saved in the ini.
+			constexpr int translation = 108;
+			wchar_t ini[MAX_PATH];
+			CHECK(GetFullPathNameW(L"WhisperCaption.ini", MAX_PATH, ini, nullptr));
+			Press(panel.hwndItem, translation);
+			CHECK(IniValue(ini, L"Translate") == L"0");
+			const size_t before = history.size();
+			feed(stereo);
+			std::wstring after;
+			for (int i = 0; i < 20 && (after = Text(panel.hwndItem, 102)).find(L"country", before) == std::wstring::npos; ++i)
+				feed(silence);
+			Print("history after switching off", after.substr(before));
+			CHECK(after.compare(0, before, history) == 0);
+			CHECK(after.find(L"country", before) != std::wstring::npos);
+			CHECK(after.find(L"翻訳テスト", before) == std::wstring::npos);
+			// Switched on again. A server the plugin starts is ready in a moment.
+			Press(panel.hwndItem, translation);
+			CHECK(IniValue(ini, L"Translate") == L"1");
+			Pump(300); // The panel shows the status on the plugin's timer.
+			for (int i = 0; i < 100 && Text(panel.hwndItem, 101).find(L"起動中") != std::wstring::npos; ++i)
+				Pump(100);
+			Print("status after switching on", Text(panel.hwndItem, 101));
+			CHECK(Text(panel.hwndItem, 101).find(L"起動") == std::wstring::npos);
+			CHECK(Text(panel.hwndItem, 102).compare(0, after.size(), after) == 0);
+		}
 		CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
 		CHECK(finish());
 		DestroyWindow(param.hwndApp);

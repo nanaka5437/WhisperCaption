@@ -133,6 +133,9 @@ def main():
             assert argv[argv.index("--port") + 1] == str(port)
             assert argv[argv.index("--alias") + 1] == "mock"
             sources = [entry["source"] for entry in entries if "source" in entry]
+            if not failure:
+                # Stopped by the 翻訳 check box, then started again.
+                assert sum("argv" in entry for entry in entries) == 2
             # The plugin stopped the server when it was disabled.
             assert not listening(port), "llama-server is still running"
         if launch and failure:
@@ -141,7 +144,7 @@ def main():
             assert any("country" in source for source in sources)
         if not failure:
             assert "翻訳テスト".encode() in result.stderr
-            history = result.stderr.split(b"history: ", 1)[1]
+            history = result.stderr.split(b"history: ", 1)[1].split(b"\n", 1)[0]
             assert (b"country" in history) == both
 
 

@@ -21,11 +21,11 @@
 
 namespace {
 constexpr wchar_t WindowClass[] = L"TVTest WhisperCaption";
-enum { Status = 101, History, Partial, Overlay, Save, Clear, Pause };
+enum { Status = 101, History, Partial, Overlay, Save, Clear, Pause, Translation };
 // The plugin command shown in TVTest's side bar.
 enum { CommandPause = 1 };
 // Left to right in the bottom row of the panel.
-constexpr int Buttons[] = {Overlay, Pause, Save, Clear};
+constexpr int Buttons[] = {Overlay, Translation, Pause, Save, Clear};
 
 std::wstring Timestamp(std::wstring time, bool vtt)
 {
@@ -194,14 +194,50 @@ private:
 			return false;
 		if (!m_Ini.empty() && !dialog.Settings.Save(m_Ini))
 			ShowMessage(info.hwndOwner, L"設定を保存できませんでした。\n" + m_Ini, false);
-		const bool restart = m_Enabled && !dialog.Settings.SameRecognition(m_Stored);
+		// Switching the translation alone does not need a restart.
+		auto compared = dialog.Settings;
+		compared.Translation.Enabled = m_Stored.Translation.Enabled;
+		const bool restart = m_Enabled && !compared.SameRecognition(m_Stored);
 		m_Stored = dialog.Settings;
 		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
 		if (restart && (m_Text.Cues.empty() || ShowMessage(info.hwndOwner,
 				L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
 				L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。", true)))
 			Restart();
+		else
+			ApplyTranslation();
 		return true;
+	}
+
+	// The 翻訳 check box of the panel. Saved in the ini like the settings dialog.
+	void ToggleTranslation()
+	{
+		m_Stored.Translation.Enabled = !m_Stored.Translation.Enabled;
+		m_Settings.Translation.Enabled = m_Stored.Translation.Enabled;
+		// A failure (e.g. a read-only Plugins folder) leaves it switched for this session only.
+		if (!m_Ini.empty())
+			m_Stored.Save(m_Ini);
+		ApplyTranslation();
+	}
+
+	// Starts or stops the translation as m_Settings says, keeping the history.
+	void ApplyTranslation()
+	{
+		if (m_Panel)
+			InvalidateRect(GetDlgItem(m_Panel, Translation), nullptr, FALSE);
+		if (!m_Enabled || m_Translating == m_Settings.Translation.Enabled)
+			return;
+		// Stopping waits for a llama-server that the plugin started to end.
+		const auto cursor = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+		m_Client.SetTranslation(m_Settings.Translation);
+		SetCursor(cursor);
+		m_Translating = m_Settings.Translation.Enabled;
+		m_MinimumMs = m_Settings.Translation.MinimumMs;
+		// Only the captions from now on, in the new style.
+		m_Display = {m_Text.Cues.size()};
+		m_Caption.clear();
+		if (m_Overlay)
+			InvalidateRect(m_Overlay, nullptr, FALSE);
 	}
 
 	// A message box in TVTest's dialog style (dark mode included). Returns
@@ -425,6 +461,7 @@ private:
 		control(Partial, L"STATIC", L"", SS_NOPREFIX);
 		// Owner-drawn: the themed controls ignore the panel colors.
 		control(Overlay, L"BUTTON", L"字幕", BS_OWNERDRAW | WS_TABSTOP);
+		control(Translation, L"BUTTON", L"翻訳", BS_OWNERDRAW | WS_TABSTOP);
 		control(Pause, L"BUTTON", L"一時停止", BS_OWNERDRAW | WS_TABSTOP);
 		control(Save, L"BUTTON", L"保存", BS_OWNERDRAW | WS_TABSTOP);
 		control(Clear, L"BUTTON", L"クリア", BS_OWNERDRAW | WS_TABSTOP);
@@ -447,7 +484,7 @@ private:
 		RedrawWindow(m_Panel, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 	}
 
-	// Draws the buttons in the panel colors. Overlay is drawn as a check box.
+	// Draws the buttons in the panel colors. Overlay and Translation are drawn as check boxes.
 	void DrawButton(const DRAWITEMSTRUCT &item)
 	{
 		HDC dc = item.hDC;
@@ -471,13 +508,14 @@ private:
 		fill(r, m_PanelBack);
 		RECT label = r;
 		UINT format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
-		if (item.CtlID == Overlay) {
+		const bool checkBox = item.CtlID == Overlay || item.CtlID == Translation;
+		if (checkBox) {
 			const int size = MulDiv(13, dpi, 96), x = r.left + MulDiv(6, dpi, 96);
 			const int y = (r.top + r.bottom - size) / 2;
 			RECT box{x, y, x + size, y + size};
 			fill(box, Shift(m_PanelBack, sign * (pressed ? 25 : 12)));
 			frame(box, border);
-			if (m_Show) {
+			if (item.CtlID == Overlay ? m_Show : m_Stored.Translation.Enabled) {
 				HPEN pen = CreatePen(PS_SOLID, std::max(1, size / 7), text);
 				auto old = SelectObject(dc, pen);
 				const POINT check[] = {
@@ -504,7 +542,7 @@ private:
 		const auto caption = GetLabel(item.hwndItem);
 		DrawTextW(dc, caption.c_str(), -1, &label, format);
 		RECT focus = r;
-		if (item.CtlID == Overlay) { // Just around the label, like a standard check box.
+		if (checkBox) { // Just around the label, like a standard check box.
 			RECT extent{};
 			DrawTextW(dc, caption.c_str(), -1, &extent, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
 			const int pad = MulDiv(2, dpi, 96), height = extent.bottom - extent.top;
@@ -741,6 +779,10 @@ private:
 						self->m_Show = !self->m_Show;
 						InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, FALSE);
 					}
+					break;
+				case Translation:
+					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED)
+						self->ToggleTranslation();
 					break;
 				case Pause:
 					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED)

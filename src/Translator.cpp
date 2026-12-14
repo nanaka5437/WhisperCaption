@@ -199,8 +199,8 @@ bool Recognizer::StartServer(const TranslationSettings &settings, TranslationSer
 		m_TranslationStatus = text;
 		m_Dirty = true;
 	};
-	status(L" / 翻訳サーバー起動中");
-	auto stopping = [&] { return m_Stop.load(); };
+	status(ServerStarting);
+	auto stopping = [&] { return m_Stop || m_TranslatorStop; };
 	bool started = http && server.Start(settings, LogPath());
 	// Loading a large model from a hard disk can take minutes.
 	const auto deadline = GetTickCount64() + 300000;
@@ -210,12 +210,12 @@ bool Recognizer::StartServer(const TranslationSettings &settings, TranslationSer
 			Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
 			m_Pending.pop_front();
 		}
-		if (m_Stop)
+		if (m_Stop || m_TranslatorStop)
 			return false;
 		if (server.Exited() || GetTickCount64() >= deadline)
 			started = false;
 		else
-			m_Queued.wait_for(lock, std::chrono::milliseconds(500), [&] { return m_Stop.load(); });
+			m_Queued.wait_for(lock, std::chrono::milliseconds(500), [&] { return m_Stop || m_TranslatorStop; });
 	}
 	status(started ? L"" : ServerFailed);
 	return started;
@@ -223,13 +223,21 @@ bool Recognizer::StartServer(const TranslationSettings &settings, TranslationSer
 
 void Recognizer::Translate(TranslationSettings settings)
 {
+	// The 翻訳 check box starts this thread again and again. The WinRT HTTP
+	// stack caches objects of the multithreaded apartment, which crash when the
+	// apartment is torn down and created again. Keep it for the process.
+	static const bool keepApartment = [] {
+		CO_MTA_USAGE_COOKIE cookie;
+		return SUCCEEDED(CoIncrementMTAUsage(&cookie));
+	}();
+	(void)keepApartment;
 	const HRESULT init = RoInitialize(RO_INIT_MULTITHREADED);
 	TranslationServer server;
 	const bool ready = settings.Server.empty() || StartServer(settings, server, SUCCEEDED(init));
 	std::unique_lock lock(m_Mutex);
 	for (;;) {
-		m_Queued.wait(lock, [&] { return m_Stop || !m_Pending.empty(); });
-		if (m_Stop)
+		m_Queued.wait(lock, [&] { return m_Stop || m_TranslatorStop || !m_Pending.empty(); });
+		if (m_Stop || m_TranslatorStop)
 			break;
 		// Keep the stream current if inference cannot keep up.
 		while (m_Pending.size() > 4) {
@@ -240,7 +248,7 @@ void Recognizer::Translate(TranslationSettings settings)
 		auto job = std::move(m_Pending.front());
 		m_Pending.pop_front();
 		const unsigned session = m_Generation;
-		auto cancelled = [&] { return m_Stop || session != m_Generation; };
+		auto cancelled = [&] { return m_Stop || m_TranslatorStop || session != m_Generation; };
 		if (!ready) {
 			// Also shown again after a channel change cleared the status.
 			m_TranslationStatus = ServerFailed;
@@ -258,8 +266,10 @@ void Recognizer::Translate(TranslationSettings settings)
 			// Connection, timeout, HTTP or malformed response: retain the source.
 		}
 		lock.lock();
-		if (cancelled())
+		if (m_Stop || session != m_Generation)
 			continue;
+		// Switched off meanwhile: the request was canceled, so the source is
+		// published below. The loop then ends.
 		if (translated.empty()) {
 			m_TranslationStatus = L" / 翻訳失敗（原文）";
 		} else {
