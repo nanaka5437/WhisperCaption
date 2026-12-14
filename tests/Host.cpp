@@ -19,6 +19,7 @@
 #include "TVTestPlugin.h"
 #include "resource.h"
 #include "CaptionTiming.h"
+#include "WebVtt.h"
 
 using namespace TVTest;
 static EventCallbackFunc Event;
@@ -206,6 +207,7 @@ static std::wstring IniValue(const wchar_t *ini, const wchar_t *key)
 
 static int SettingsTest()
 {
+	CHECK(EscapeWebVtt(L"<b> &amp; -->\r\n日本語") == L"&lt;b&gt; &amp;amp; --&gt;\r\n日本語");
 	CHECK(CaptionTiming::SentenceEnd(L"Where is he?”"));
 	CHECK(CaptionTiming::SentenceEnd(L"終了。"));
 	CHECK(!CaptionTiming::SentenceEnd(L"Ask not..."));

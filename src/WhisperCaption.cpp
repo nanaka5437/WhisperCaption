@@ -9,6 +9,7 @@
 #include "Recognizer.h"
 #include "Settings.h"
 #include "CaptionTiming.h"
+#include "WebVtt.h"
 #include "resource.h"
 #define TVTEST_PLUGIN_CLASS_IMPLEMENT
 #pragma warning(push)
@@ -75,7 +76,7 @@ bool SaveTranscript(HWND owner, const Transcript transcript)
 			if (!vtt)
 				content += std::to_wstring(++index) + L"\r\n";
 			content += Timestamp(cue.Start, vtt) + L" --> " + Timestamp(cue.End, vtt)
-				+ L"\r\n" + cue.Text + L"\r\n\r\n";
+				+ L"\r\n" + (vtt ? EscapeWebVtt(cue.Text) : cue.Text) + L"\r\n\r\n";
 		}
 	}
 	const int length = static_cast<int>(content.size());
