@@ -5,6 +5,7 @@
 #include <uxtheme.h>
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include "Recognizer.h"
 #define TVTEST_PLUGIN_CLASS_IMPLEMENT
 #pragma warning(push)
@@ -17,7 +18,9 @@
 
 namespace {
 constexpr wchar_t WindowClass[] = L"TVTest WhisperCaption";
-enum { Status = 101, History, Partial, Overlay, Save, Clear };
+enum { Status = 101, History, Partial, Overlay, Save, Clear, Pause };
+// Left to right in the bottom row of the panel.
+constexpr int Buttons[] = {Overlay, Pause, Save, Clear};
 
 std::wstring Timestamp(std::wstring time, bool vtt)
 {
@@ -83,7 +86,7 @@ class WhisperCaption final : public TVTest::CTVTestPlugin {
 	Recognizer m_Client;
 	Transcript m_Text;
 	HWND m_Panel = nullptr, m_Overlay = nullptr, m_Video = nullptr;
-	bool m_Enabled = false, m_Show = true;
+	bool m_Enabled = false, m_Show = true, m_Paused = false;
 	RecognizerSettings m_Settings;
 	ULONGLONG m_Expires = 0;
 	int m_FontSize = 0;
@@ -233,6 +236,7 @@ private:
 		if (m_Enabled)
 			m_pApp->SetAudioCallback(nullptr);
 		m_Enabled = false;
+		m_Paused = false;
 		m_Client.Stop();
 		if (m_Overlay)
 			DestroyWindow(m_Overlay);
@@ -325,6 +329,7 @@ private:
 		control(Partial, L"STATIC", L"", SS_NOPREFIX);
 		// Owner-drawn: the themed controls ignore the panel colors.
 		control(Overlay, L"BUTTON", L"字幕", BS_OWNERDRAW | WS_TABSTOP);
+		control(Pause, L"BUTTON", L"一時停止", BS_OWNERDRAW | WS_TABSTOP);
 		control(Save, L"BUTTON", L"保存", BS_OWNERDRAW | WS_TABSTOP);
 		control(Clear, L"BUTTON", L"クリア", BS_OWNERDRAW | WS_TABSTOP);
 		UpdateColors();
@@ -434,6 +439,10 @@ private:
 		SetDlgItemTextW(m_Panel, Partial, m_Text.Partial.c_str());
 		EnableWindow(GetDlgItem(m_Panel, Save), !m_Text.Cues.empty());
 		EnableWindow(GetDlgItem(m_Panel, Clear), m_Enabled);
+		EnableWindow(GetDlgItem(m_Panel, Pause), m_Enabled);
+		const wchar_t *pause = m_Paused ? L"再開" : L"一時停止";
+		if (GetLabel(GetDlgItem(m_Panel, Pause)) != pause) // Avoid redrawing on every update.
+			SetDlgItemTextW(m_Panel, Pause, pause);
 		HWND edit = GetDlgItem(m_Panel, History);
 		DWORD start, end;
 		SendMessage(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
@@ -551,8 +560,9 @@ private:
 				MoveWindow(GetDlgItem(hwnd, Status), 4, 0, w - 8, row, TRUE);
 				MoveWindow(GetDlgItem(hwnd, History), 0, row, w, std::max(0, h - 4 * row), TRUE);
 				MoveWindow(GetDlgItem(hwnd, Partial), 4, h - 3 * row, w - 8, 2 * row, TRUE);
-				for (int i = 0; i < 3; ++i)
-					MoveWindow(GetDlgItem(hwnd, Overlay + i), i * w / 3, h - row, w / 3, row, TRUE);
+				const int n = static_cast<int>(std::size(Buttons));
+				for (int i = 0; i < n; ++i)
+					MoveWindow(GetDlgItem(hwnd, Buttons[i]), i * w / n, h - row, (i + 1) * w / n - i * w / n, row, TRUE);
 				return 0;
 			}
 			case WM_COMMAND:
@@ -566,6 +576,13 @@ private:
 					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED) {
 						self->m_Show = !self->m_Show;
 						InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, FALSE);
+					}
+					break;
+				case Pause:
+					if (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED) {
+						self->m_Paused = !self->m_Paused;
+						self->m_Client.SetPaused(self->m_Paused);
+						self->RefreshPanel();
 					}
 					break;
 				case Save:

@@ -149,33 +149,73 @@ int main(int argc, char **argv)
 	Print("status", Text(panel.hwndItem, 101));
 	CHECK(Text(panel.hwndItem, 101) == L"認識中");
 
+	// Feed 100 ms packets in real time.
+	const size_t packet = 4800 * 2;
+	bool sawPartial = false;
+	auto feed = [&](std::vector<short> &pcm) {
+		for (size_t pos = 0; pos < pcm.size(); pos += packet) {
+			const size_t n = min(packet, pcm.size() - pos);
+			Audio(pcm.data() + pos, static_cast<DWORD>(n / 2), 2, AudioData);
+			Pump(100);
+			sawPartial |= !Text(panel.hwndItem, 103).empty();
+		}
+	};
+	auto count = [&](const std::wstring &history) {
+		size_t found = 0;
+		for (size_t at = history.find(expected); at != std::wstring::npos; at = history.find(expected, at + 1))
+			++found;
+		return found;
+	};
+	// Speech, then silence until the expected word is added to the history.
+	auto transcribe = [&] {
+		const size_t start = count(Text(panel.hwndItem, 102));
+		feed(stereo);
+		std::wstring history;
+		for (int i = 0; i < 20 && count(history = Text(panel.hwndItem, 102)) == start; ++i)
+			feed(silence);
+		Print("history", history);
+		CHECK(count(history) > start);
+		CHECK(Text(panel.hwndItem, 103).empty()); // Partial cleared after the commit
+		return history;
+	};
+
 	for (int session = 1; session <= 2; ++session) {
 		if (session == 2) {
 			Event(EVENT_CHANNELCHANGE, 0, 0, EventData);
 			Pump(200);
 			CHECK(Text(panel.hwndItem, 102).empty()); // History is per session.
 		}
-		// Feed 100 ms packets in real time, then silence to end the utterance.
-		const size_t packet = 4800 * 2;
-		bool sawPartial = false;
-		auto feed = [&](std::vector<short> &pcm) {
-			for (size_t pos = 0; pos < pcm.size(); pos += packet) {
-				const size_t n = min(packet, pcm.size() - pos);
-				Audio(pcm.data() + pos, static_cast<DWORD>(n / 2), 2, AudioData);
-				Pump(100);
-				sawPartial |= !Text(panel.hwndItem, 103).empty();
-			}
-		};
-		feed(stereo);
-		std::wstring history;
-		for (int i = 0; i < 20 && (history = Text(panel.hwndItem, 102)).find(expected) == std::wstring::npos; ++i)
-			feed(silence);
-		Print("history", history);
-		CHECK(history.find(expected) != std::wstring::npos);
+		sawPartial = false;
+		const auto history = transcribe();
 		CHECK(history.rfind(L"0:00:", 0) == 0); // Session time stamp
-		CHECK(Text(panel.hwndItem, 103).empty()); // Partial cleared after the commit
 		fprintf(stderr, "session %d ok (partial seen: %s)\n", session, sawPartial ? "yes" : "no");
 	}
+
+	// Pause: speech is ignored and the history is kept.
+	HWND pause = GetDlgItem(panel.hwndItem, 107);
+	const auto before = Text(panel.hwndItem, 102);
+	SendMessage(pause, BM_CLICK, 0, 0);
+	Pump(200);
+	CHECK(Text(panel.hwndItem, 101) == L"一時停止中");
+	CHECK(Text(panel.hwndItem, 107) == L"再開");
+	sawPartial = false;
+	feed(stereo);
+	feed(silence);
+	CHECK(!sawPartial && Text(panel.hwndItem, 102) == before);
+	fprintf(stderr, "pause ok\n");
+
+	// Resume: recognition continues in the same session.
+	SendMessage(pause, BM_CLICK, 0, 0);
+	Pump(200);
+	CHECK(Text(panel.hwndItem, 101) == L"認識中");
+	CHECK(Text(panel.hwndItem, 107) == L"一時停止");
+	const auto after = transcribe();
+	CHECK(after.rfind(before, 0) == 0);
+	// The paused time (over 10 s of speech and silence) counts in the time stamps.
+	const auto added = after.substr(before.size());
+	Print("resumed at", added.substr(0, 11));
+	CHECK(added.rfind(L"0:00:", 0) == 0 && _wtoi(added.c_str() + 5) >= 10);
+	fprintf(stderr, "resume ok\n");
 
 	CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
 	CHECK(finish());

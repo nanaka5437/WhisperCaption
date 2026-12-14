@@ -140,6 +140,8 @@ struct AbortState {
 	const std::atomic<bool> *Stop;
 	const std::atomic<unsigned> *Generation;
 	unsigned Expected;
+	const std::atomic<unsigned> *Epoch;
+	unsigned ExpectedEpoch;
 };
 }
 
@@ -150,6 +152,7 @@ void Recognizer::Start(const RecognizerSettings &settings)
 		std::lock_guard lock(m_Mutex);
 		m_Result = {};
 		m_Result.Status = L"準備中";
+		m_Paused = false;
 	}
 	Reset();
 	m_Worker = std::thread(&Recognizer::Run, this, settings);
@@ -160,6 +163,8 @@ void Recognizer::Reset()
 	std::lock_guard lock(m_Mutex);
 	++m_Generation;
 	m_Count = 0;
+	m_Skipped = 0;
+	m_PausedAt = GetTickCount64(); // A new session starts now, even while paused.
 	auto status = std::move(m_Result.Status);
 	m_Result = {};
 	m_Result.Status = std::move(status);
@@ -178,11 +183,36 @@ void Recognizer::Stop()
 		m_Worker.join();
 }
 
+void Recognizer::SetPaused(bool paused)
+{
+	std::lock_guard lock(m_Mutex);
+	if (paused == m_Paused)
+		return;
+	m_Paused = paused;
+	if (paused) {
+		m_PausedAt = GetTickCount64();
+		m_Skipped += static_cast<long long>(m_Count / 3); // Buffered 48 kHz audio that is dropped
+	} else {
+		m_Skipped += static_cast<long long>(GetTickCount64() - m_PausedAt) * SampleRate / 1000;
+	}
+	++m_Epoch;
+	m_Count = 0;
+	m_Result.Partial.clear();
+	// No overlap with the audio after the pause, so nothing repeats. Clearing it
+	// also hides the caption while paused.
+	m_Result.Last.clear();
+	// Keep an error message. It means that the worker has stopped.
+	if (m_Result.Status == L"認識中" || m_Result.Status == L"一時停止中")
+		m_Result.Status = ActiveStatus();
+	m_Dirty = true;
+	m_Changed.notify_one();
+}
+
 void Recognizer::Push(const short *data, size_t frames, int channels)
 {
 	std::unique_lock lock(m_Mutex, std::try_to_lock);
 	// With spatial audio TVTest does not downmix, so 22.2ch arrives as 24 channels.
-	if (!lock || m_Stop || channels < 1 || channels > 32)
+	if (!lock || m_Stop || m_Paused || channels < 1 || channels > 32)
 		return;
 	for (size_t i = 0; i < frames; ++i) {
 		int sum = 0;
@@ -217,7 +247,7 @@ void Recognizer::SetStatus(const std::wstring &status)
 bool Recognizer::Abort(void *data)
 {
 	auto &state = *static_cast<AbortState *>(data);
-	return *state.Stop || *state.Generation != state.Expected;
+	return *state.Stop || *state.Generation != state.Expected || *state.Epoch != state.ExpectedEpoch;
 }
 
 void Recognizer::Run(RecognizerSettings settings)
@@ -241,7 +271,11 @@ void Recognizer::Run(RecognizerSettings settings)
 				SetStatus(L"モデルを読み込めません: " + settings.Model);
 		}
 		if (ctx) {
-			SetStatus(L"認識中");
+			{
+				std::lock_guard lock(m_Mutex);
+				m_Result.Status = ActiveStatus();
+				m_Dirty = true;
+			}
 			Recognize(settings, ctx);
 		}
 	} catch (...) {
@@ -273,7 +307,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 	params.temperature_inc = 0.0f;  // No fallback decoding. Faster, fewer hallucinations.
 	params.no_speech_thold = 0.6f;
 
-	AbortState abort{&m_Stop, &m_Generation, 0};
+	AbortState abort{&m_Stop, &m_Generation, 0, &m_Epoch, 0};
 	params.abort_callback = Abort;
 	params.abort_callback_user_data = &abort;
 
@@ -281,22 +315,29 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 	std::vector<short> input;
 	std::vector<float> window;  // 16 kHz mono, the audio being recognized
 	long long windowStart = 0;  // Position of window[0] since the session started
-	unsigned generation = ~0u;
+	unsigned generation = ~0u, epoch = 0;
 
 	for (;;) {
 		{
 			std::unique_lock lock(m_Mutex);
 			m_Changed.wait(lock, [&] {
-				return m_Stop || m_Generation != generation || m_Count >= step * 3;
+				return m_Stop || m_Generation != generation || m_Epoch != epoch || m_Count >= step * 3;
 			});
 			if (m_Stop)
 				return;
-			if (m_Generation != generation) {
-				// Channel change, reset or clear. Start a new session.
+			if (m_Generation != generation || m_Epoch != epoch) {
+				// Channel change, reset or clear starts a new session. Pause and
+				// resume only drop the audio not yet recognized.
+				if (m_Generation != generation)
+					windowStart = 0;
+				else
+					windowStart += static_cast<long long>(window.size());
+				windowStart += m_Skipped;
+				m_Skipped = 0;
 				generation = m_Generation;
+				epoch = m_Epoch;
 				filter = Decimator();
 				window.clear();
-				windowStart = 0;
 				continue;
 			}
 			input.resize(m_Count - m_Count % 3);
@@ -335,6 +376,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			|| (window.size() >= step * 2 && tail < std::max(settings.SilenceLevel, level * 0.35f));
 
 		abort.Expected = generation;
+		abort.ExpectedEpoch = epoch;
 		if (whisper_full(ctx, params, window.data(), static_cast<int>(window.size())) != 0) {
 			// Aborted by Stop() or Reset(): the loop starts over. Otherwise drop
 			// this window so that a failure does not let it grow without limit.
@@ -360,7 +402,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		}
 
 		std::lock_guard lock(m_Mutex);
-		if (m_Stop || generation != m_Generation)
+		if (m_Stop || generation != m_Generation || epoch != m_Epoch)
 			continue;
 		if (commit) {
 			for (auto &cue : cues) {
@@ -375,7 +417,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		} else {
 			m_Result.Partial = std::move(text);
 		}
-		m_Result.Status = L"認識中";
+		m_Result.Status = ActiveStatus();
 		m_Dirty = true;
 		if (commit)
 			keepTail(KeepSamples);
