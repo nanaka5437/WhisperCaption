@@ -6,7 +6,7 @@ TVTest の再生音声を [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
 
 - Visual Studio 2022 以降（C++ デスクトップ開発）。CMake と Ninja は Visual Studio に同梱のものを使えます
 - NVIDIA GPU で動かす場合は CUDA Toolkit 12.x 以降（11.x では現在の ggml をコンパイルできません）
-- **Windows 空間オーディオを使う場合は TVTest 本体に [nanamitm/TVTest#63](https://github.com/nanamitm/TVTest/pull/63) の修正が必要です。** 修正がないと、プラグインを有効にしている間 TVTest の音が出なくなります
+- **Windows 空間オーディオを使う場合は TVTest 本体に [nanaka5437/TVTest@f1f9a335](https://github.com/nanaka5437/TVTest/commit/f1f9a335a14c3b991f9270299cca9de6518db3fd) の修正が必要です。** 修正がないと、プラグインを有効にしている間 TVTest の音が出なくなります
 
 ## ビルド
 
@@ -246,7 +246,7 @@ python tests/translation.py build --launch --failure
 | パス | 内容 |
 |---|---|
 | `src\` | プラグイン本体（`WhisperCaption.cpp`）、認識処理（`Recognizer.cpp/.h`）、翻訳（`Translator.cpp`）、設定と設定ダイアログ（`Settings.cpp/.h`、`WhisperCaption.rc`） |
-| `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanamitm/TVTest](https://github.com/nanamitm/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
+| `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanaka5437/TVTest](https://github.com/nanaka5437/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
 | `third_party\whisper.cpp` | whisper.cpp（git submodule、MIT ライセンス） |
 | `scripts\setup.ps1` | モデルと llama-server・TranslateGemma のダウンロード、ini の設定 |
 | `tests\` | 結合テスト用ホストと ctest 用スクリプト |
