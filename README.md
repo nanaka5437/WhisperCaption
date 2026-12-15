@@ -1,224 +1,227 @@
 # WhisperCaption
 
-TVTest の再生音声を [whisper.cpp](https://github.com/ggml-org/whisper.cpp) でプラグイン内で文字起こしし、文字起こしパネルと映像上の字幕に表示する TVTest プラグインです。外部サーバーや Python は不要です。対応するのは Windows 10/11 の 64 ビット版 TVTest です。
+A TVTest plugin that transcribes TVTest's playback audio with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) inside the plugin, and shows the result in a transcription panel and as captions over the video. No external server or Python is needed. It supports 64-bit TVTest on Windows 10/11.
 
-## 必要なもの
+The plugin's user interface is in Japanese. This README gives each UI label in Japanese followed by an English translation, for example 「文字起こし」 (Transcription).
 
-- Visual Studio 2022 以降（C++ デスクトップ開発）。CMake と Ninja は Visual Studio に同梱のものを使えます
-- NVIDIA GPU で動かす場合は CUDA Toolkit 12.x 以降（11.x では現在の ggml をコンパイルできません）
-- **Windows 空間オーディオを使う場合は TVTest 本体に [nanaka5437/TVTest@f1f9a335](https://github.com/nanaka5437/TVTest/commit/f1f9a335a14c3b991f9270299cca9de6518db3fd) の修正が必要です。** 修正がないと、プラグインを有効にしている間 TVTest の音が出なくなります
+## Requirements
 
-## ビルド
+- Visual Studio 2022 or later (Desktop development with C++). The CMake and Ninja that come with Visual Studio can be used
+- To run on an NVIDIA GPU, CUDA Toolkit 12.x or later (the current ggml does not compile with 11.x)
 
-whisper.cpp は git submodule です。クローンしたら次を実行します。
+## Building
+
+whisper.cpp is a git submodule. After cloning, run:
 
 ```bat
 git submodule update --init
 ```
 
-Visual Studio の **x64 Native Tools コマンドプロンプト**で実行します。
+Run the following in the Visual Studio **x64 Native Tools Command Prompt**.
 
 ```bat
-rem CPU のみ
+rem CPU only
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 
-rem NVIDIA GPU (CUDA)。ARCHITECTURES は GPU に合わせる (RTX 30 系 / RTX A4000 は 86、RTX 40 系は 89)
+rem NVIDIA GPU (CUDA). Set ARCHITECTURES for your GPU (86 for RTX 30 series / RTX A4000, 89 for RTX 40 series)
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
 cmake --build build
 ```
 
-- CUDA 12.9 と Visual Studio 2026 の組み合わせでは、MSVC 14.44 ツールセットでコマンドプロンプトを開きます（`vcvars64.bat -vcvars_ver=14.44`）。CUDA 12.x は最新の MSVC に対応していないためです
-- NVIDIA 以外の GPU では `-DGGML_VULKAN=ON` を使います（Vulkan SDK が必要です。動作は未確認です）
-- 別の場所にある whisper.cpp を使う場合は `-DWHISPER_CPP_DIR=...` を指定します
+- With CUDA 12.9 and Visual Studio 2026, open the command prompt with the MSVC 14.44 toolset (`vcvars64.bat -vcvars_ver=14.44`), because CUDA 12.x does not support the latest MSVC
+- For non-NVIDIA GPUs, use `-DGGML_VULKAN=ON` (requires the Vulkan SDK; untested)
+- To use whisper.cpp from another location, specify `-DWHISPER_CPP_DIR=...`
 
-ビルドが終わると、`build\Plugins\` が TVTest の Plugins フォルダーと同じ構成になります。
+After the build, `build\Plugins\` has the same layout as TVTest's Plugins folder.
 
 ```
 build\Plugins\
   WhisperCaption.tvtp
   WhisperCaption\
     whisper.dll, ggml.dll, ggml-base.dll
-    ggml-cpu-*.dll（命令セット別の CPU 版。PC に合うものが自動で選ばれます）
-    ggml-cuda.dll（CUDA 版のみ）
+    ggml-cpu-*.dll (CPU builds per instruction set; the one that fits the PC is chosen automatically)
+    ggml-cuda.dll (CUDA build only)
 ```
 
-ggml のバックエンド（CPU 版、CUDA 版）は、プラグインが実行時に読み込みます（`GGML_BACKEND_DL`）。CPU 版は命令セット別に複数作られ（`GGML_CPU_ALL_VARIANTS`）、PC に合うものが選ばれます。そのため、ビルドした PC と違う CPU でも動きます。
+The plugin loads the ggml backends (CPU and CUDA) at run time (`GGML_BACKEND_DL`). Several CPU backends are built, one per instruction set (`GGML_CPU_ALL_VARIANTS`), and the one that fits the PC is chosen. The plugin therefore runs on CPUs other than the one it was built on.
 
-## インストール
+## Installation
 
-1. TVTest を終了し、`build\Plugins\` の中身を TVTest の `Plugins\` フォルダーにコピーします。
-2. モデルを `Plugins\WhisperCaption\` に置きます。既定は `ggml-large-v3-turbo-q5_0.bin` です。whisper.cpp の `models\download-ggml-model.cmd` で取得できます。
+1. Exit TVTest and copy the contents of `build\Plugins\` into TVTest's `Plugins\` folder.
+2. Put a model in `Plugins\WhisperCaption\`. The default is `ggml-large-v3-turbo-q5_0.bin`. You can get it with whisper.cpp's `models\download-ggml-model.cmd`.
 
-1 と 2、およびローカル翻訳の準備は、セットアップスクリプトでまとめて行えます。TVTest を終了してから実行してください。
+The setup script does steps 1 and 2, and the setup for local translation, in one go. Exit TVTest before running it.
 
 ```bat
-rem プラグインのコピーとモデルの取得
+rem Copy the plugin and download the model
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build
 
-rem ローカル翻訳（llama-server と TranslateGemma）も用意する
+rem Also set up local translation (llama-server and TranslateGemma)
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build -Translation
 ```
 
-- `-Model` で Whisper のモデルを選べます（`large-v3-turbo-q5_0`（既定）、`large-v3-turbo-q8_0`、`large-v3-turbo`、`medium`、`small`）。ini の `Model` も書き換えます
-- `-Translation` を付けると、llama.cpp の llama-server（b13171）を `Plugins\WhisperCaption\llama-server\` に、TranslateGemma 4B（Q4_K_M、約 2.5 GB）を `Plugins\WhisperCaption\` に置きます。ini の `Translate` と `TranslateGemma` を 1 にし、`TranslationServer` と `TranslationServerModel` を設定します（サーバーの自動起動）
-- llama-server の種類は、NVIDIA のドライバーが R580 以降なら CUDA 13.5 版、それより前なら CUDA 12.4 版、NVIDIA 以外は Vulkan 版を選びます。`-Backend cuda-13.5`、`cuda-12.4`、`vulkan`、`cpu` で指定もできます
-- ダウンロードしたファイルはスクリプトに書いた SHA-256 と照合します。同じファイルがあれば取り直さないので、途中で止まった場合も再実行できます
-- 翻訳サーバーの更新時は、新しいファイルを別フォルダーに展開し、実行ファイルを確認してから切り替えます。直前の旧フォルダーは同じ場所の `llama-server-backup-<識別子>` に 1 つだけ残し、それより前のバックアップは次の更新で消します。展開や切り替えに失敗した場合は、旧フォルダーを元に戻し、展開途中のフォルダーを消します
-- ini は指定したキーだけを書き換え、ほかの行とコメントは残します。ini がない場合は、書き込むキーだけの ini を作ります（ほかの値は既定値で動きます）
+- `-Model` selects the Whisper model (`large-v3-turbo-q5_0` (default), `large-v3-turbo-q8_0`, `large-v3-turbo`, `medium`, `small`). It also updates `Model` in the ini
+- `-Translation` puts llama.cpp's llama-server (b13171) in `Plugins\WhisperCaption\llama-server\` and TranslateGemma 4B (Q4_K_M, about 2.5 GB) in `Plugins\WhisperCaption\`. It sets `Translate` and `TranslateGemma` to 1 in the ini and sets `TranslationServer` and `TranslationServerModel` (automatic server start)
+- The llama-server build is chosen as follows: the CUDA 13.5 build if the NVIDIA driver is R580 or later, the CUDA 12.4 build for older drivers, and the Vulkan build for non-NVIDIA GPUs. You can also choose it with `-Backend cuda-13.5`, `cuda-12.4`, `vulkan` or `cpu`
+- Downloaded files are checked against the SHA-256 values written in the script. Files that are already present are not downloaded again, so you can rerun the script if it stopped partway
+- When updating the translation server, the script extracts the new files into a separate folder, checks the executable, and then switches over. The previous folder is kept as a single `llama-server-backup-<id>` in the same place, and older backups are deleted at the next update. If extracting or switching fails, the old folder is restored and the partly extracted folder is deleted
+- Only the specified ini keys are rewritten; other lines and comments are kept. If there is no ini, the script creates one with only the keys it writes (other values use their defaults)
 
-| 環境 | モデル |
+| Environment | Model |
 |---|---|
-| GPU（CUDA） | `large-v3-turbo-q5_0`（既定）、`large-v3-turbo` |
-| CPU のみ | `small` または `medium`（`base` 以下は日本語の精度が不足します） |
+| GPU (CUDA) | `large-v3-turbo-q5_0` (default), `large-v3-turbo` |
+| CPU only | `small` or `medium` (`base` and smaller are not accurate enough for Japanese) |
 
-CUDA 版は、CUDA ランタイム（`cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`）を `Plugins\WhisperCaption\` と、環境変数 `CUDA_PATH` と `CUDA_PATH_V*` が指す `bin` フォルダーから読み込みます。CUDA Toolkit を入れたあとは TVTest を起動し直してください。Toolkit のない PC では、これらの DLL を `Plugins\WhisperCaption\` にコピーします。
+The CUDA build loads the CUDA runtime (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`) from `Plugins\WhisperCaption\` and from the `bin` folders that the `CUDA_PATH` and `CUDA_PATH_V*` environment variables point to. Restart TVTest after installing the CUDA Toolkit. On a PC without the Toolkit, copy these DLLs into `Plugins\WhisperCaption\`.
 
-CUDA ランタイムや NVIDIA のドライバーがない PC では、CUDA 版でも自動的に CPU で認識します。状態欄に「認識中 (GPU)」か「認識中 (CPU)」と表示されるので、どちらで動いているか確認できます。CPU で動くときは、上の表のように小さいモデルを使ってください。
+On a PC without the CUDA runtime or an NVIDIA driver, the CUDA build automatically recognizes speech on the CPU. The status field shows 「認識中 (GPU)」 (Recognizing (GPU)) or 「認識中 (CPU)」 (Recognizing (CPU)), so you can see which one is in use. When running on the CPU, use a smaller model as shown in the table above.
 
-## 使い方
+## Usage
 
-TVTest のプラグインメニューで WhisperCaption を有効にし、パネルの「文字起こし」を開きます。状態欄が「モデル読み込み中」から「認識中 (GPU)」または「認識中 (CPU)」に変わると認識が始まります。プラグインを無効にすると認識が止まり、モデルが解放されます。パネルを閉じるだけでは止まりません。「文字起こし」のタブはプラグインが有効なときだけ表示され、有効にすると前面に出ます。
+Enable WhisperCaption in TVTest's plugin menu and open the 「文字起こし」 (Transcription) panel. Recognition starts when the status field changes from 「モデル読み込み中」 (Loading model) to 「認識中 (GPU)」 or 「認識中 (CPU)」. Disabling the plugin stops recognition and frees the model. Closing the panel alone does not stop it. The 「文字起こし」 tab appears only while the plugin is enabled, and comes to the front when you enable it.
 
-「字幕」で映像上の表示を切り替えます。白が確定した文、黄色が修正される可能性のある途中結果です。パネルの履歴は選択して Ctrl+C でコピーできます。「保存」で TXT、SRT、WebVTT のいずれかを選びます。UTF-8 で保存し、途中結果は含みません。パネルの履歴と TXT の時刻は、その発話を受け取った時刻（PC の時計、時:分:秒）です。SRT と WebVTT の時刻は、字幕として使えるように認識セッション開始（有効化、選局、「クリア」など）からの経過時間です。どちらも録画ファイルの PTS とは異なります。
+「字幕」 (Captions) turns the captions over the video on and off. White text is a finalized sentence; yellow text is a partial result that may still change. You can select text in the panel's history and copy it with Ctrl+C. 「保存」 (Save) saves as TXT, SRT or WebVTT. Files are saved in UTF-8 and do not include partial results. Times in the panel history and in TXT are the time each utterance was received (PC clock, hours:minutes:seconds). Times in SRT and WebVTT are the elapsed time since the recognition session started (enabling, changing channels, 「クリア」 (Clear), and so on), so that they can be used as subtitles. Neither matches the PTS of a recorded file.
 
-「一時停止」で文字起こしを一時的に止めます。状態欄は「一時停止中」になり、その間の音声は認識しません。履歴は残り、途中結果と映像上の字幕は消えます。モデルは読み込んだままなので、「再開」を押すとすぐに認識が戻り、同じ履歴に続けて追記されます。一時停止していた時間も時刻に含まれます。プラグインを無効にすると一時停止は解除されます。
+「一時停止」 (Pause) temporarily stops transcription. The status field shows 「一時停止中」 (Paused), and audio during the pause is not recognized. The history is kept, and partial results and the captions over the video are cleared. The model stays loaded, so pressing 「再開」 (Resume) restarts recognition at once and new text is appended to the same history. Time spent paused is included in the timestamps. Disabling the plugin cancels the pause.
 
-一時停止はサイドバーからも切り替えられます。TVTest の設定の「サイドバー」で「WhisperCaption : 文字起こし一時停止」を追加してください。一時停止中はアイコンがチェック状態になり、プラグインが無効なときは押せません。キー割り当てにも同じコマンドがあります。
+You can also toggle the pause from the side bar. In TVTest's settings, add 「WhisperCaption : 文字起こし一時停止」 (WhisperCaption : Pause transcription) under 「サイドバー」 (Side bar). The icon shows as checked while paused, and cannot be pressed while the plugin is disabled. The same command is available for key assignment.
 
-**履歴はセッション単位です。** 「クリア」、選局、サービス・音声ストリームの変更、リセット、無効化で消去されます（一時停止中でも同じです）。必要な内容は事前に保存してください。
+**The history lasts for one session.** It is cleared by 「クリア」, changing channels, changing the service or audio stream, resetting, and disabling (also while paused). Save anything you need beforehand.
 
-## ローカル翻訳（任意）
+## Local translation (optional)
 
-確定した字幕を同じ PC 上の [llama-server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) に送り、OpenAI 互換の `/v1/chat/completions` で翻訳できます。既定では無効です。音声は送信しません。
+Finalized captions can be sent to a [llama-server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) on the same PC and translated through the OpenAI-compatible `/v1/chat/completions`. It is disabled by default. Audio is never sent.
 
-1. 通常のチャット形式で翻訳指示を受け付ける GGUF モデルを用意します。サーバーはプラグインに起動させるか（下記「サーバーの自動起動」）、別途起動します。別途起動する例は `llama-server.exe -m "D:\models\model.gguf" --host 127.0.0.1 --port 8080 --alias local` です。
-2. 英語音声を日本語に訳す場合、プラグイン設定の「言語」を `en` にし、「確定した文を翻訳する」をオンにします。翻訳先は `ja`、ポートは `8080`、モデル名は `local` です。ポートとモデル名はサーバーの設定に合わせてください。
-3. 「原文も併記する」をオンにすると、上段に原文、下段に訳文を表示します。途中結果の原文はパネルだけに表示します。
+1. Prepare a GGUF model that accepts translation instructions in the normal chat format. Either let the plugin start the server (see "Automatic server start" below) or start it yourself, for example `llama-server.exe -m "D:\models\model.gguf" --host 127.0.0.1 --port 8080 --alias local`.
+2. To translate English audio into Japanese, set 「言語」 (Language) to `en` in the plugin settings and turn on 「確定した文を翻訳する」 (Translate finalized sentences). The target language is `ja`, the port `8080` and the model name `local`. Match the port and model name to your server's settings.
+3. Turning on 「原文も併記する」 (Also show the original) shows the original text on the upper line and the translation on the lower line. Original text of partial results is shown only in the panel.
 
-翻訳はパネルの「翻訳」（「字幕」の右）でもオン・オフできます。設定の「確定した文を翻訳する」と同じ設定で、ini に保存されます。切り替えても認識はやり直さず、履歴も残ります。オフにすると翻訳待ちの文は原文で出し、自動起動したサーバーも止めて GPU メモリを空けます。オンにすると、その後に確定した字幕から翻訳します（自動起動の場合はサーバーの準備ができるまで原文）。
+You can also turn translation on and off with 「翻訳」 (Translate) in the panel, to the right of 「字幕」. It is the same setting as 「確定した文を翻訳する」 and is saved in the ini. Switching it does not restart recognition, and the history is kept. Turning it off shows sentences waiting for translation in the original language and stops an automatically started server to free GPU memory. Turning it on translates captions finalized from then on (with automatic start, they stay in the original language until the server is ready).
 
-翻訳は確定した字幕ごとに順番に実行します。履歴と TXT・SRT・WebVTT には処理済みの字幕が表示設定に従って入ります。時刻は元の発話のものです。翻訳待ちの文は保存されません。選局やクリアで処理待ちの文と古い応答を破棄します。
+Translation runs in order, one finalized caption at a time. The history and TXT, SRT and WebVTT contain the processed captions according to the display settings. Times are those of the original utterance. Sentences still waiting for translation are not saved. Changing channels or clearing discards queued sentences and stale responses.
 
-接続失敗、タイムアウト（10 秒）、応答形式の不備がある場合は「翻訳失敗（原文）」と表示し、その文は原文で残します。処理待ちが 4 件を超えると古い分は原文で残します。接続先は `127.0.0.1` 固定で認証には対応していません。専用の入力テンプレートが必要なモデルは、サーバー側で調整が必要な場合があります。
+If the connection fails, times out (10 seconds) or returns a malformed response, 「翻訳失敗（原文）」 (Translation failed (original)) is shown and that sentence stays in the original language. When more than 4 sentences are queued, the older ones stay in the original language. The server address is fixed to `127.0.0.1`, and authentication is not supported. Models that need a dedicated prompt template may need adjustments on the server side.
 
-### サーバーの自動起動
+### Automatic server start
 
-設定の「自動起動」に `llama-server.exe` のパス、「GGUF モデル」にモデルのパスを指定すると、翻訳の開始時（プラグインの有効化、認識設定の変更）にプラグインがサーバーを起動し、無効化や TVTest の終了で止めます。TVTest が異常終了した場合もサーバーは終了します（ジョブオブジェクトを使用）。「自動起動」が空欄なら起動せず、起動済みのサーバーに接続します。
+If you set the path of `llama-server.exe` in 「自動起動」 (Auto start) and the model path in 「GGUF モデル」 (GGUF model), the plugin starts the server when translation starts (enabling the plugin, changing recognition settings) and stops it when the plugin is disabled or TVTest exits. The server also exits if TVTest terminates abnormally (a job object is used). If 「自動起動」 is empty, the plugin does not start a server and connects to one that is already running.
 
-起動時のコマンドラインは `"llama-server.exe" <起動引数> -m "<モデル>" --host 127.0.0.1 --port <ポート> --alias "<モデル名>"` です。「起動引数」の既定は `-c 2048 -np 1 -ngl 99 --jinja` で、`-m`、`--host`、`--port`、`--alias` はプラグインの指定が優先されます。サーバーはウィンドウなし・通常より低い優先度で動き、出力は `%TEMP%\WhisperCaption-llama-server.log` に書かれます（起動ごとに上書き）。
+The command line is `"llama-server.exe" <launch arguments> -m "<model>" --host 127.0.0.1 --port <port> --alias "<model name>"`. The default for 「起動引数」 (Launch arguments) is `-c 2048 -np 1 -ngl 99 --jinja`; the plugin's values take precedence for `-m`, `--host`, `--port` and `--alias`. The server runs without a window at below-normal priority, and its output is written to `%TEMP%\WhisperCaption-llama-server.log` (overwritten at each start).
 
-モデルの読み込み中は状態欄に「翻訳サーバー起動中」と表示し、その間に確定した字幕は原文のまま出します。サーバーが途中で終了した場合や 5 分以内に準備ができない場合は「翻訳失敗（サーバー起動失敗・原文）」と表示し、以降の字幕は原文で残します。原因はログで確認してください。同じポートで別のサーバーが動いている場合は、そちらに接続します。
+While the model is loading, the status field shows 「翻訳サーバー起動中」 (Starting translation server), and captions finalized meanwhile are shown in the original language. If the server exits partway or is not ready within 5 minutes, 「翻訳失敗（サーバー起動失敗・原文）」 (Translation failed (server failed to start, original)) is shown and later captions stay in the original language. Check the log for the cause. If another server is already running on the same port, the plugin connects to it.
 
-### TranslateGemma を使う場合
+### Using TranslateGemma
 
-[TranslateGemma 4B の GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) と llama-server b13171 で確認しています。サーバーは GGUF 内蔵テンプレートを使います。以前の英日固定の `--chat-template-file` は外してください。
+Tested with the [TranslateGemma 4B GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) and llama-server b13171. The server uses the template built into the GGUF. Remove the older English-to-Japanese-only `--chat-template-file`.
 
 ```bat
 llama-server.exe -m "D:\models\translategemma-4b-it-Q4_K_M.gguf" --jinja --alias local --host 127.0.0.1 --port 18081 -c 2048 -np 1 -ngl 99
 ```
 
-設定例では「確定した文を翻訳する」と「TranslateGemma 専用」を両方オンにし、ポートを `18081` にします。自動起動する場合は「自動起動」と「GGUF モデル」を指定し、「起動引数」は既定のままで上と同じ起動になります。原文をそのまま送り、`chat_template_kwargs` で翻訳元と翻訳先を指定します。翻訳元には Whisper の認識言語（`auto` のときはその区間の判定結果）を使います。英語の番組では `en` 固定がおすすめです。
+In this example, turn on both 「確定した文を翻訳する」 and 「TranslateGemma 専用」 (TranslateGemma only), and set the port to `18081`. For automatic start, set 「自動起動」 and 「GGUF モデル」; leaving 「起動引数」 at its default gives the same launch as above. The original text is sent as is, and the source and target languages are given in `chat_template_kwargs`. The source language is Whisper's recognition language (with `auto`, the language detected for that segment). For English programs, fixing it to `en` is recommended.
 
-### 翻訳時の区切りと表示時間
+### Sentence breaks and display time when translating
 
-翻訳時は末尾約 0.7 秒（推論間隔が 1 秒未満の場合は約 0.95 秒）の音量を調べ、文末記号のない発話や「...」で終わる発話は約 1.1 秒分を調べます。同じ認識区間の途中で分割された文はつなげて訳します。推論間隔が 1 秒以下で長さ上限に達した時点でまだ発話中の場合、語尾を拾うためもう 1 回だけ推論を待ちます。それ以上話し続けた場合は途中でも確定します。
+When translating, the plugin checks the volume of roughly the last 0.7 seconds (about 0.95 seconds if the inference interval is under 1 second), and about 1.1 seconds for utterances without sentence-ending punctuation or ending in "...". Sentences split within the same recognition segment are joined before translation. If the inference interval is 1 second or less and the speaker is still talking when the length limit is reached, the plugin waits for one more inference to catch the end of the sentence. If the speaker keeps talking beyond that, the sentence is finalized even mid-sentence.
 
-「最低表示 (ms)」は映像上の翻訳字幕が次の字幕に切り替わるまでの時間です。既定は 1800 ms、0 で待ち時間なしです。表示待ちが 4 件を超えると古い分を飛ばします。履歴と保存用字幕は表示待ちの影響を受けません。一時停止・選局・字幕オフで表示待ちを破棄します。
+「最低表示 (ms)」 (Minimum display (ms)) is how long a translated caption stays on the video before switching to the next one. The default is 1800 ms; 0 means no wait. When more than 4 captions are waiting to be shown, the older ones are skipped. The history and saved subtitles are not affected by this wait. Pausing, changing channels or turning captions off discards captions waiting to be shown.
 
-## 設定
+## Settings
 
-TVTest の設定の「プラグイン」で WhisperCaption を選び、「設定...」を押すと設定ダイアログが開きます。モデル（フォルダー内の `.bin` を一覧表示）、言語、スレッド数、GPU の使用、推論の間隔、確定する長さ、無音とみなす音量、起動時の字幕表示を変更でき、OK で ini に保存されます。範囲外の値は保存されず、入力欄に理由が表示されます。
+In TVTest's settings, select WhisperCaption under 「プラグイン」 (Plugins) and press 「設定...」 (Settings...) to open the settings dialog. You can change the model (the `.bin` files in the folder are listed), language, number of threads, GPU use, inference interval, finalize length, silence level, and whether captions are shown at startup. OK saves them to the ini. Out-of-range values are not saved, and the reason is shown next to the input field.
 
-認識中に認識の設定を変えると、すぐに認識をやり直して反映します（履歴がある場合は確認します）。フォルダーを変えた場合、モデルは新しいフォルダーから読み込みますが、whisper.dll などの DLL は TVTest を再起動するまで読み込み済みのものを使います。
+If you change recognition settings while recognizing, recognition restarts at once with the new settings (you are asked to confirm if there is history). If you change the folder, the model is loaded from the new folder, but DLLs such as whisper.dll that are already loaded stay in use until TVTest is restarted.
 
-設定は、プラグインと同じ場所の `Plugins\WhisperCaption.ini` に保存されます。TVTest がプラグインを読み込んだとき ini がなければ、下記の既定値とコメントを書いたファイルを作成します。既存の ini は変更しません。ini を直接編集した場合は TVTest を再起動してください。キーはすべて省略でき、省略したキーには既定値が使われます。
+Settings are saved in `Plugins\WhisperCaption.ini`, next to the plugin. If the ini does not exist when TVTest loads the plugin, a file with the defaults and comments below is created. An existing ini is not changed. If you edit the ini by hand, restart TVTest. Every key is optional; omitted keys use their defaults.
 
-ini は UTF-16（BOM 付き）で作成されるので、日本語を含むパスも書けます。自分で作成する場合も UTF-16 で保存してください（BOM のないファイルは Shift_JIS として読まれます）。Plugins フォルダーに書き込めない場合は作成されず、既定値で動作します。
+The ini is created in UTF-16 (with BOM), so paths that contain Japanese can be written. If you create it yourself, save it as UTF-16 too (a file without a BOM is read as Shift_JIS). If the Plugins folder is not writable, the ini is not created and the plugin runs with the defaults.
+
+The comments in the ini that the plugin creates are in Japanese; they are translated here.
 
 ```ini
 [Settings]
-; モデルのファイル名。相対パスは Directory からの位置
+; Model file name. A relative path is relative to Directory
 Model=ggml-large-v3-turbo-q5_0.bin
-; whisper.dll とモデルのあるフォルダー。既定はプラグインと同じ場所の WhisperCaption
+; Folder that holds whisper.dll and the model. Default: WhisperCaption next to the plugin
 ;Directory=D:\whisper
-; 認識する言語。auto で自動判定
+; Recognition language. auto for automatic detection
 Language=ja
-; 推論スレッド数。既定は論理コア数の半分（最大 8）
+; Number of inference threads. Default: half the logical cores (up to 8)
 ;Threads=4
-; GPU を使うか（GPU 対応でビルドした DLL のみ有効）
+; Whether to use the GPU (only with DLLs built with GPU support)
 Gpu=1
-; 推論の間隔 (ms)。短いほど途中結果が速く出ますが負荷が上がります
+; Inference interval (ms). Shorter gives faster partial results but more load
 StepMs=1500
-; 発話の区切りがなくても確定する長さ (ms)
+; Length (ms) at which a sentence is finalized even without a pause in speech
 LengthMs=10000
-; 無音とみなす音量 (RMS × 10000)。BGM で誤認識が多いときは上げます
+; Volume treated as silence (RMS x 10000). Raise it if background music causes many misrecognitions
 SilenceLevel=100
-; 字幕の初期状態
+; Initial caption state
 Overlay=1
-; ローカル翻訳 (1 で有効)
+; Local translation (1 to enable)
 Translate=0
-; TranslateGemma 専用モード
+; TranslateGemma-only mode
 TranslateGemma=0
-; 映像上の翻訳字幕の最低表示時間 (0～5000 ms)
+; Minimum display time of translated captions over the video (0-5000 ms)
 MinimumCaptionMs=1800
 TranslationPort=8080
 TranslationModel=local
 TargetLanguage=ja
-; 翻訳時に原文も併記
+; Also show the original text when translating
 ShowOriginal=0
-; llama-server.exe のパス。指定すると翻訳の開始時に起動し、終了時に止めます。相対パスは Directory からの位置
+; Path of llama-server.exe. If set, it is started when translation starts and stopped at the end. A relative path is relative to Directory
 ;TranslationServer=D:\llama.cpp\llama-server.exe
-; 起動するときの GGUF モデル
+; GGUF model used when starting the server
 ;TranslationServerModel=D:\models\translategemma-4b-it-Q4_K_M.gguf
-; 起動するときの追加の引数。-m、--host、--port、--alias はプラグインが付けます
+; Extra arguments when starting the server. The plugin adds -m, --host, --port and --alias
 TranslationServerArgs=-c 2048 -np 1 -ngl 99 --jinja
 ```
 
-## 仕組みと注意点
+## How it works and caveats
 
-- TVTest の SetAudioCallback から受け取った 16 bit PCM を全チャンネル平均でモノラル化します（空間オーディオでは 22.2ch の 24 チャンネルもそのまま受け取ります）。音声スレッドは 10 秒分のバッファに書き込むだけで、認識を待ちません。二重音声が混在するときは TVTest 側で音声を選択してください。
-- ワーカースレッドがローパスフィルターを通して 16 kHz に変換し、`StepMs` ごとに、伸びていく音声ウィンドウを `whisper_full()` で認識します（whisper.cpp の `examples/stream` と同じ方式）。末尾 0.7 秒が静かになるか、`LengthMs` に達すると確定し、末尾 0.2 秒を残して次のウィンドウを始めます。
-- ウィンドウ全体が `SilenceLevel` 未満のときは推論しません。`no_speech` 確率の高い区間と非音声トークンは除外します。それでも BGM などで「ご視聴ありがとうございました」のような誤出力が出ることがあります。
-- 選局や無効化のときは、実行中の推論を abort コールバックで中断します。
-- 推論が音声に追いつかないと、10 秒を超えた古い音声を破棄します。状態が続く場合は、より小さいモデル、GPU、または大きい `StepMs` を使ってください。
-- 字幕は TVTest の内部ウィンドウクラス名 `TVTest Video Container` を使って位置を合わせます。派生版や特殊なレンダラーで表示できない場合はパネルで確認してください。
+- The 16-bit PCM received from TVTest's SetAudioCallback is mixed down to mono by averaging all channels (with spatial audio, all 24 channels of 22.2ch are received as is). The audio thread only writes into a 10-second buffer and never waits for recognition. When dual mono audio is mixed, select the audio on the TVTest side.
+- A worker thread applies a low-pass filter, resamples to 16 kHz, and every `StepMs` recognizes a growing audio window with `whisper_full()` (the same method as whisper.cpp's `examples/stream`). The sentence is finalized when the last 0.7 seconds are quiet or `LengthMs` is reached, and the next window starts with the last 0.2 seconds kept.
+- No inference runs when the whole window is below `SilenceLevel`. Segments with a high `no_speech` probability and non-speech tokens are removed. Even so, background music and the like can still produce false output such as 「ご視聴ありがとうございました」 ("Thank you for watching").
+- When changing channels or disabling, a running inference is interrupted with the abort callback.
+- If inference cannot keep up with the audio, audio older than 10 seconds is discarded. If this continues, use a smaller model, the GPU, or a larger `StepMs`.
+- Captions are positioned using TVTest's internal window class name `TVTest Video Container`. If they do not appear with a derived version or a special renderer, check the panel instead.
 
-## 結合テスト
+## Integration tests
 
-テスト用ホスト（`tests\Host.cpp`）がプラグインを読み込み、whisper.cpp の `samples\jfk.wav` を 48 kHz ステレオに変換して 100 ms ずつ実時間で流します。次の点を検査します。
+A test host (`tests\Host.cpp`) loads the plugin, converts whisper.cpp's `samples\jfk.wav` to 48 kHz stereo, and feeds it in real time in 100 ms chunks. It checks:
 
-- モデルの読み込み
-- 途中結果と確定結果
-- 履歴のタイムスタンプ
-- 選局による履歴の消去と再認識
-- 一時停止と再開（パネルのボタンとサイドバーのコマンド）、履歴のスクロール位置と選択の保持
-- 状態欄のデバイス表示（GPU / CPU）
-- 無効化と終了処理
+- Loading the model
+- Partial and finalized results
+- History timestamps
+- Clearing the history and recognizing again after a channel change
+- Pause and resume (the panel button and the side bar command), and keeping the history's scroll position and selection
+- The device shown in the status field (GPU / CPU)
+- Disabling and shutdown
 
-CUDA 版では、CUDA ランタイムを隠して CPU で動くことを確かめるテスト（`transcribe_jfk_cpu`）も実行されます。大きいモデルでは CPU のテストに時間がかかります。
+The CUDA build also runs a test that hides the CUDA runtime and checks that recognition runs on the CPU (`transcribe_jfk_cpu`). With a large model, the CPU test takes a while.
 
-GitHub Actions（`.github/workflows/ci.yml`）では、プルリクエストと master への push のたびに CUDA なしでビルドし、`ggml-base.en.bin` を使った ctest と翻訳の結合テスト 7 パターンを実行します。GPU を使うテストと実際の llama-server での翻訳は CI では確認しません。
+GitHub Actions (`.github/workflows/ci.yml`) builds without CUDA on every pull request and push to master, and runs ctest with `ggml-base.en.bin` and 7 patterns of translation integration tests. Tests that use the GPU and translation with a real llama-server are not checked in CI.
 
-## リリース
+## Releases
 
-`v` で始まるタグを push すると、GitHub Actions（`.github/workflows/release.yml`）が CPU 版と CUDA 版をビルドし、それぞれの zip と `SHA256SUMS.txt` を GitHub Releases に載せます。`v1.0.0-beta1` のように `-` を含むタグはプレリリースになります。
+Pushing a tag that starts with `v` makes GitHub Actions (`.github/workflows/release.yml`) build the CPU and CUDA versions and publish a zip for each and `SHA256SUMS.txt` on GitHub Releases. Tags that contain `-`, such as `v1.0.0-beta1`, become pre-releases.
 
 ```bat
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-zip には `Plugins\`（プラグインと DLL）、`setup.ps1`、README、ライセンスが入っています。展開したフォルダーで `setup.ps1 -Build .` を実行すると、プラグインのコピーとモデルのダウンロードができます。CUDA 版は CUDA 12.9 でビルドし、Turing（RTX 20）以降の GPU に対応します。CUDA ランタイムは同梱しません。
+Each zip contains `Plugins\` (the plugin and DLLs), `setup.ps1`, the README and the licenses. Running `setup.ps1 -Build .` in the extracted folder copies the plugin and downloads the model. The CUDA version is built with CUDA 12.9 and supports Turing (RTX 20) and later GPUs. The CUDA runtime is not included.
 
-Actions の画面から手動で実行した場合は、Release は作らず、zip をワークフローの成果物として残します。
+When the workflow is run manually from the Actions page, no Release is created, and the zips are kept as workflow artifacts.
 
-チューナーは使いません。モデルを指定して構成すると ctest で実行できます。
+No tuner is used. Configure with a model to run the tests with ctest.
 
-モデルを指定しなくても、次のテストは実行されます。
+The following tests run even without a model:
 
-- `creates_default_ini`: ini がなければ既定値で作成されることと、既存の ini を変更しないこと
-- `settings_dialog`: 設定ダイアログに既定値とモデルの一覧が表示されること、範囲外の値を拒否すること、ini に保存されること、キャンセルと「既定値に戻す」の動作
+- `creates_default_ini`: the ini is created with the defaults if it does not exist, and an existing ini is not changed
+- `settings_dialog`: the settings dialog shows the defaults and the list of models, rejects out-of-range values, saves to the ini, and handles Cancel and 「既定値に戻す」 (Restore defaults)
 
 ```bat
 cmake -B build -DWHISPERCAPTION_TEST_MODEL=D:\models\ggml-tiny.bin
@@ -226,9 +229,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-テストは `build\test\` に Plugins と同じ構成を作って実行するので、`build\Plugins\` は変更しません。
+The tests build a Plugins-like layout in `build\test\` and run there, so `build\Plugins\` is not changed.
 
-翻訳の結合テストは上記のモデル指定ビルド後に Python 3 で実行できます。ローカルの模擬サーバーに接続し、日本語の応答と不正な応答時の原文表示を検証します。
+The translation integration tests can be run with Python 3 after the model-configured build above. They connect to a local mock server and check Japanese responses and that the original text is shown for invalid responses.
 
 ```bat
 python tests/translation.py build
@@ -239,22 +242,22 @@ python tests/translation.py build --launch
 python tests/translation.py build --launch --failure
 ```
 
-`--launch` はスクリプト自身を llama-server の代わりにプラグインに起動させ、コマンドライン、読み込み待ち、無効化時の終了を確認します。
+`--launch` has the plugin start the script itself in place of llama-server, and checks the command line, waiting for loading, and exit when the plugin is disabled.
 
-## ファイル構成
+## Files
 
-| パス | 内容 |
+| Path | Contents |
 |---|---|
-| `src\` | プラグイン本体（`WhisperCaption.cpp`）、認識処理（`Recognizer.cpp/.h`）、翻訳（`Translator.cpp`）、設定と設定ダイアログ（`Settings.cpp/.h`、`WhisperCaption.rc`） |
-| `sdk\TVTestPlugin.h` | TVTest プラグイン SDK のヘッダー。[nanaka5437/TVTest](https://github.com/nanaka5437/TVTest) の `sdk/TVTestPlugin.h`（コミット `b5a7a27d`）のコピーで、ヘッダー自体は CC0 です |
-| `third_party\whisper.cpp` | whisper.cpp（git submodule、MIT ライセンス） |
-| `scripts\setup.ps1` | モデルと llama-server・TranslateGemma のダウンロード、ini の設定 |
-| `tests\` | 結合テスト用ホストと ctest 用スクリプト |
+| `src\` | The plugin (`WhisperCaption.cpp`), recognition (`Recognizer.cpp/.h`), translation (`Translator.cpp`), settings and the settings dialog (`Settings.cpp/.h`, `WhisperCaption.rc`) |
+| `sdk\TVTestPlugin.h` | TVTest plugin SDK header. A copy of `sdk/TVTestPlugin.h` from [nanaka5437/TVTest](https://github.com/nanaka5437/TVTest) (commit `b5a7a27d`); the header itself is CC0 |
+| `third_party\whisper.cpp` | whisper.cpp (git submodule, MIT License) |
+| `scripts\setup.ps1` | Downloads the model, llama-server and TranslateGemma, and sets up the ini |
+| `tests\` | Integration test host and ctest scripts |
 
-## ライセンス
+## License
 
-WhisperCaption は [MIT ライセンス](LICENSE)です。同梱・参照しているものは次のライセンスに従います。
+WhisperCaption is under the [MIT License](LICENSE). Bundled and referenced components follow these licenses:
 
 - `sdk\TVTestPlugin.h`: CC0
 - `third_party\whisper.cpp`: MIT
-- whisper の学習済みモデル（ggml 形式）: 各モデルの配布元の条件に従ってください
+- Trained whisper models (ggml format): follow the terms of each model's distributor
