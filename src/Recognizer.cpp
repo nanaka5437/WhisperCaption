@@ -501,6 +501,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		if (level < settings.SilenceLevel) {
 			keepTail(KeepSamples);
 			std::lock_guard lock(m_Mutex);
+			if (generation == m_Generation && epoch == m_Epoch)
+				m_LastSource.clear(); // The old overlap was replaced by silence.
 			if (generation == m_Generation && !m_Result.Partial.empty()) {
 				m_Result.Partial.clear();
 				m_Dirty = true;
@@ -536,6 +538,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		}
 
 		std::vector<Transcript::Cue> cues;
+		long long firstOffset = 0;
 		std::wstring text;
 		const int count = whisper_full_n_segments(ctx);
 		for (int i = 0; i < count; ++i) {
@@ -546,6 +549,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 				continue;
 			// Timestamps are in 10 ms units.
 			const long long t0 = windowStart + whisper_full_get_segment_t0(ctx, i) * SampleRate / 100;
+			if (cues.empty())
+				firstOffset = t0 - windowStart;
 			const long long t1 = windowStart + whisper_full_get_segment_t1(ctx, i) * SampleRate / 100;
 			// Clock: back from when the end of the window arrived, so that gaps
 			// in the audio before the window do not shift it.
@@ -581,9 +586,10 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		if (m_Stop || generation != m_Generation || epoch != m_Epoch)
 			continue;
 		if (commit) {
+			auto previous = std::move(m_LastSource);
+			m_LastSource.clear();
 			for (auto &cue : cues) {
-				// The 200 ms overlap can repeat the last phrase. Drop exact repeats.
-				if (cue.Text == m_LastSource)
+				if (CaptionTiming::Replayed(previous, cue.Text, &cue == &cues.front(), firstOffset, KeepSamples))
 					continue;
 				m_LastSource = cue.Text;
 				if (m_Translating) { // Under the lock, so that the translation thread is running.

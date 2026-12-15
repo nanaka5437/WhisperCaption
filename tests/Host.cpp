@@ -223,6 +223,10 @@ static int SettingsTest()
 	CHECK(samples.size() == 3 && buffer.Size() == 1);
 	buffer.Clear();
 	CHECK(!buffer.Size() && !buffer.Dropped());
+	CHECK(CaptionTiming::Replayed(L"Yes", L"Yes", true, 0, 3200));
+	CHECK(!CaptionTiming::Replayed(L"Yes", L"Yes", true, 3200, 3200));
+	CHECK(!CaptionTiming::Replayed(L"Yes", L"Yes", false, 0, 3200));
+	CHECK(!CaptionTiming::Replayed(L"Yes", L"No", true, 0, 3200));
 	CHECK(CaptionTiming::SentenceEnd(L"Where is he?”"));
 	CHECK(CaptionTiming::SentenceEnd(L"終了。"));
 	CHECK(!CaptionTiming::SentenceEnd(L"Ask not..."));
