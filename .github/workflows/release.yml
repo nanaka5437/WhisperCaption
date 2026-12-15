@@ -116,22 +116,22 @@ jobs:
           cd dist
           sha256sum *.zip > SHA256SUMS.txt
           cat > notes.md <<'EOF'
-          ## ダウンロード
+          ## Downloads
 
-          | ファイル | 内容 |
+          | File | Contents |
           |---|---|
-          | `WhisperCaption-*-cuda.zip` | NVIDIA GPU (CUDA 12) 版。GPU や CUDA ランタイムがない PC では CPU で認識します |
-          | `WhisperCaption-*-cpu.zip` | CPU 版 |
+          | `WhisperCaption-*-cuda.zip` | NVIDIA GPU (CUDA 12) version. On a PC without a GPU or the CUDA runtime, speech is recognized on the CPU |
+          | `WhisperCaption-*-cpu.zip` | CPU version |
 
-          ## インストール
+          ## Installation
 
-          TVTest を終了し、zip を展開したフォルダーで次を実行します。プラグインをコピーし、Whisper のモデルをダウンロードします。`-Translation` を付けると、ローカル翻訳用の llama-server と TranslateGemma も用意します。
+          Exit TVTest and run the following in the folder where you extracted the zip. It copies the plugin and downloads the Whisper model. With `-Translation`, it also sets up llama-server and TranslateGemma for local translation.
 
           ```bat
           powershell -ExecutionPolicy Bypass -File setup.ps1 -Plugins "C:\TVTest\Plugins" -Build .
           ```
 
-          CUDA 版で GPU を使うには、CUDA 12 のランタイム（`cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`）が必要です。CUDA Toolkit 12.x を入れるか、これらの DLL を `Plugins\WhisperCaption\` に置いてください。詳しくは README を参照してください。
+          To use the GPU with the CUDA version, you need the CUDA 12 runtime (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`). Install CUDA Toolkit 12.x, or put these DLLs in `Plugins\WhisperCaption\`. See the README for details.
           EOF
           prerelease=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
