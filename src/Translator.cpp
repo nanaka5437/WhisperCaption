@@ -274,7 +274,7 @@ void Recognizer::Translate(TranslationSettings settings)
 			continue;
 		// Switched off meanwhile: the request was canceled, so the source is
 		// published below. The loop then ends.
-		if (translated.empty()) {
+		if (m_TranslatorStop || translated.empty()) {
 			m_TranslationStatus = L" / 翻訳失敗（原文）";
 		} else {
 			m_TranslationStatus.clear();

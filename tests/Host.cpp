@@ -391,7 +391,8 @@ int main(int argc, char **argv)
 	CHECK(argc == 3 || argc == 4);
 	SetConsoleOutputCP(CP_UTF8);
 	std::wstring device;
-	const bool mock = argc == 4 && !strcmp(argv[3], "mock");
+	const bool cancel = argc == 4 && !strcmp(argv[3], "mock-cancel");
+	const bool mock = cancel || (argc == 4 && !strcmp(argv[3], "mock"));
 	if (argc == 4 && !mock) {
 		device = !strcmp(argv[3], "cpu") ? L" (CPU)" : L" (GPU)";
 		if (device == L" (CPU)")
@@ -482,6 +483,23 @@ int main(int argc, char **argv)
 	};
 
 	if (mock) {
+		if (cancel) {
+			auto translating = [&] { return Text(panel.hwndItem, 101).find(L"翻訳中") != std::wstring::npos; };
+			feed(stereo);
+			for (int i = 0; i < 20 && !translating(); ++i)
+				feed(silence);
+			CHECK(translating());
+			Press(panel.hwndItem, 108);
+			Pump(300);
+			const auto history = Text(panel.hwndItem, 102);
+			Print("history after cancel", history);
+			CHECK(!history.empty() && history.find(L"翻訳テスト") == std::wstring::npos);
+			CHECK(Event(EVENT_PLUGINENABLE, FALSE, 0, EventData) && !Audio);
+			CHECK(finish());
+			DestroyWindow(param.hwndApp);
+			FreeLibrary(dll);
+			return 0;
+		}
 		const auto history = transcribe();
 		const bool fallback = expected == L"country";
 		CHECK((history.find(L"翻訳テスト") == std::wstring::npos) == fallback);
