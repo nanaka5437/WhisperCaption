@@ -20,6 +20,7 @@
 #include "resource.h"
 #include "CaptionTiming.h"
 #include "WebVtt.h"
+#include "AudioBuffer.h"
 
 using namespace TVTest;
 static EventCallbackFunc Event;
@@ -208,6 +209,20 @@ static std::wstring IniValue(const wchar_t *ini, const wchar_t *key)
 static int SettingsTest()
 {
 	CHECK(EscapeWebVtt(L"<b> &amp; -->\r\n日本語") == L"&lt;b&gt; &amp;amp; --&gt;\r\n日本語");
+	AudioBuffer buffer(6);
+	std::vector<short> samples;
+	for (short i = 0; i < 9; ++i)
+		buffer.Push(i);
+	CHECK(buffer.Size() == 6 && buffer.Dropped() == 3);
+	buffer.Read(samples);
+	CHECK(samples == std::vector<short>({3, 4, 5, 6, 7, 8}));
+	CHECK(!buffer.Dropped() && !buffer.Size());
+	for (short i = 0; i < 4; ++i)
+		buffer.Push(i);
+	buffer.Read(samples);
+	CHECK(samples.size() == 3 && buffer.Size() == 1);
+	buffer.Clear();
+	CHECK(!buffer.Size() && !buffer.Dropped());
 	CHECK(CaptionTiming::SentenceEnd(L"Where is he?”"));
 	CHECK(CaptionTiming::SentenceEnd(L"終了。"));
 	CHECK(!CaptionTiming::SentenceEnd(L"Ask not..."));

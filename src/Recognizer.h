@@ -7,6 +7,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "AudioBuffer.h"
 
 struct Transcript {
 	struct Cue {
@@ -108,6 +109,5 @@ private:
 
 	// Ten seconds of mono 48 kHz PCM, so that a slow inference does not lose
 	// audio. Drop oldest samples on overflow.
-	std::vector<short> m_Buffer = std::vector<short>(48000 * 10);
-	size_t m_Head = 0, m_Count = 0;
+	AudioBuffer m_Buffer{48000 * 10};
 };
