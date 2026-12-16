@@ -8,6 +8,7 @@
 struct PluginSettings {
 	TranslationSettings Translation;
 	std::wstring Model = L"ggml-large-v3-turbo-q5_0.bin"; // Relative to the folder, or a full path
+	std::wstring VadModel = L"silero-vad-309K-v6.2-F32.gguf"; // For a speech.cpp model. As Model
 	std::wstring Directory;     // Empty: the WhisperCaption folder next to the plugin
 	std::wstring Language = L"ja";
 	int Threads = 0;            // 0: automatic

@@ -1,6 +1,6 @@
 # WhisperCaption
 
-A TVTest plugin that transcribes TVTest's playback audio with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) inside the plugin, and shows the result in a transcription panel and as captions over the video. No external server or Python is needed. It supports 64-bit TVTest on Windows 10/11.
+A TVTest plugin that transcribes TVTest's playback audio with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) inside the plugin, and shows the result in a transcription panel and as captions over the video. For Japanese, it can use [Parakeet](#parakeet-japanese) through [speech.cpp](https://github.com/nyosegawa/speech.cpp) instead, which is much faster on the CPU. No external server or Python is needed. It supports 64-bit TVTest on Windows 10/11.
 
 The plugin's user interface is in Japanese. This README gives each UI label in Japanese followed by an English translation, for example 「文字起こし」 (Transcription).
 
@@ -36,6 +36,7 @@ cmake --build build
 
 - With CUDA 12.9 and Visual Studio 2026, open the command prompt with the MSVC 14.44 toolset (`vcvars64.bat -vcvars_ver=14.44`), because CUDA 12.x does not support the latest MSVC
 - To use whisper.cpp from another location, specify `-DWHISPER_CPP_DIR=...`
+- To build in the Parakeet engine, extract speech.cpp's release for Windows ([`speech-0.18.1-windows-x64-vulkan.zip`](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.18.1)) and specify the folder with `-DSPEECH_CPP_DIR=...`. Without it, the plugin is built for Whisper alone
 
 After the build, `build\Plugins\` has the same layout as TVTest's Plugins folder.
 
@@ -47,6 +48,8 @@ build\Plugins\
     ggml-cpu-*.dll (CPU builds per instruction set; the one that fits the PC is chosen automatically)
     ggml-cuda.dll (CUDA build only)
     ggml-vulkan.dll (Vulkan build only)
+    speech\ (with SPEECH_CPP_DIR only)
+      speech.dll, ggml.dll, ggml-base.dll, ggml-cpu-*.dll, ggml-vulkan.dll
 ```
 
 The plugin loads the ggml backends (CPU, CUDA and Vulkan) at run time (`GGML_BACKEND_DL`). Several CPU backends are built, one per instruction set (`GGML_CPU_ALL_VARIANTS`), and the one that fits the PC is chosen. The plugin therefore runs on CPUs other than the one it was built on.
@@ -66,6 +69,7 @@ rem Also set up local translation (llama-server and TranslateGemma)
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build -Translation
 ```
 
+- `-Parakeet` uses [Parakeet](#parakeet-japanese) in place of Whisper: it downloads `parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf` (about 660 MB) and `silero-vad-309K-v6.2-F32.gguf` into `Plugins\WhisperCaption\`, and sets `Model` and `VadModel` in the ini. It needs a plugin built with `SPEECH_CPP_DIR`, such as the release zips, and `-Model` is ignored
 - `-Model` selects the Whisper model (`large-v3-turbo-q5_0` (default), `large-v3-turbo-q8_0`, `large-v3-turbo`, `medium`, `small`). It also updates `Model` in the ini
 - `-Translation` puts llama.cpp's llama-server (b13171) in `Plugins\WhisperCaption\llama-server\` and TranslateGemma 4B (Q4_K_M, about 2.5 GB) in `Plugins\WhisperCaption\`. It sets `Translate` and `TranslateGemma` to 1 in the ini and sets `TranslationServer` and `TranslationServerModel` (automatic server start)
 - The llama-server build is chosen as follows: the CUDA 13.5 build if the NVIDIA driver is R580 or later, the CUDA 12.4 build for older drivers, and the Vulkan build for non-NVIDIA GPUs. You can also choose it with `-Backend cuda-13.5`, `cuda-12.4`, `vulkan` or `cpu`
@@ -84,6 +88,18 @@ The CUDA build loads the CUDA runtime (`cudart64_12.dll`, `cublas64_12.dll`, `cu
 On a PC without the CUDA runtime or an NVIDIA driver, the CUDA build automatically recognizes speech on the CPU. The status field shows 「認識中 (GPU)」 (Recognizing (GPU)) or 「認識中 (CPU)」 (Recognizing (CPU)), so you can see which one is in use. When running on the CPU, use a smaller model as shown in the table above.
 
 The Vulkan build needs no extra runtime: it uses `vulkan-1.dll`, which comes with the graphics driver of AMD, Intel and NVIDIA GPUs. On a PC without a Vulkan-capable GPU or driver, it recognizes speech on the CPU. If the status field shows 「認識中 (CPU)」 on a PC with a GPU, update the graphics driver. On an APU, the integrated GPU uses part of the main memory as video memory, which the Whisper model and TranslateGemma for local translation share. For NVIDIA GPUs, use the CUDA build, which is usually faster there.
+
+## Parakeet (Japanese)
+
+A model file ending in `.gguf` is recognized with [speech.cpp](https://github.com/nyosegawa/speech.cpp) instead of whisper.cpp. It is meant for NVIDIA's Parakeet TDT-CTC 0.6B ja, a Japanese-only model, in speech.cpp's GGUF format ([sakasegawa/parakeet-tdt_ctc-0.6b-ja-GGUF](https://huggingface.co/sakasegawa/parakeet-tdt_ctc-0.6b-ja-GGUF)). Use `setup.ps1 -Parakeet`, or put the model and the Silero VAD model ([sakasegawa/silero-vad-GGUF](https://huggingface.co/sakasegawa/silero-vad-GGUF)) in `Plugins\WhisperCaption\` and choose the model in the settings dialog.
+
+- In a 6-minute cooking program on a Ryzen 9 5900X with 4 threads, Parakeet took about 20 seconds against about 260 seconds for Whisper large-v3-turbo q5_0, with about the same accuracy. It runs well enough on the CPU alone. With `Gpu=1` it uses a GPU through Vulkan (NVIDIA, AMD and Intel), and the CPU when there is none.
+- Silero VAD finds each utterance as the audio arrives, and each is recognized whole once it ends, so a caption appears about half a second after the speaker stops. There are no partial results (yellow text). Parakeet drops whole sentences from long stretches of speech, so an utterance is cut at `LengthMs`.
+- speech.cpp and whisper.cpp each have their own ggml, whose DLLs have the same names. speech.cpp's are in `Plugins\WhisperCaption\speech\`, and one TVTest process can load only one of the two engines: after switching between a `.bin` and a `.gguf` model, restart TVTest.
+- `Language`, `StepMs` and `SilenceLevel` are not used: the model recognizes Japanese only.
+- Parakeet writes words for songs and sound effects too. An utterance is recognized only when a second Silero VAD with a stricter threshold (0.7) finds speech in it, which drops most of these but also some short interjections such as 「はあ」 or 「どうぞ」.
+- Numbers said in a row can be joined: 「3、4cm」 becomes 「34cm」.
+- Local translation works as with Whisper.
 
 ## Usage
 
@@ -137,7 +153,7 @@ When translating, the plugin checks the volume of roughly the last 0.7 seconds (
 
 ## Settings
 
-In TVTest's settings, select WhisperCaption under 「プラグイン」 (Plugins) and press 「設定...」 (Settings...) to open the settings dialog. You can change the model (the `.bin` files in the folder are listed), language, number of threads, GPU use, inference interval, finalize length, silence level, and whether captions are shown at startup. OK saves them to the ini. Out-of-range values are not saved, and the reason is shown next to the input field.
+In TVTest's settings, select WhisperCaption under 「プラグイン」 (Plugins) and press 「設定...」 (Settings...) to open the settings dialog. You can change the model (the `.bin` files and the `parakeet*.gguf` files in the folder are listed), language, number of threads, GPU use, inference interval, finalize length, silence level, and whether captions are shown at startup. OK saves them to the ini. Out-of-range values are not saved, and the reason is shown next to the input field.
 
 If you change recognition settings while recognizing, recognition restarts at once with the new settings (you are asked to confirm if there is history). If you change the folder, the model is loaded from the new folder, but DLLs such as whisper.dll that are already loaded stay in use until TVTest is restarted.
 
@@ -151,6 +167,8 @@ The comments in the ini that the plugin creates are in Japanese; they are transl
 [Settings]
 ; Model file name. A relative path is relative to Directory
 Model=ggml-large-v3-turbo-q5_0.bin
+; Silero VAD model with which Parakeet (parakeet*.gguf) finds the utterances
+;VadModel=silero-vad-309K-v6.2-F32.gguf
 ; Folder that holds whisper.dll and the model. Default: WhisperCaption next to the plugin
 ;Directory=D:\whisper
 ; Recognition language. auto for automatic detection
@@ -207,6 +225,8 @@ A test host (`tests\Host.cpp`) loads the plugin, converts whisper.cpp's `samples
 - The device shown in the status field (GPU / CPU)
 - Disabling and shutdown
 
+With `-DWHISPERCAPTION_TEST_SPEECH_MODEL` (a Parakeet model), `-DWHISPERCAPTION_TEST_SPEECH_VAD`, `-DWHISPERCAPTION_TEST_SPEECH_WAV` (16 kHz mono 16-bit Japanese speech) and `-DWHISPERCAPTION_TEST_SPEECH_EXPECT` (a word it contains), a build with `SPEECH_CPP_DIR` also runs the same test with Parakeet (`transcribe_speech`).
+
 The CUDA and Vulkan builds also run a test that checks that recognition runs on the CPU (`transcribe_jfk_cpu`). The CUDA build hides the CUDA runtime for it. The Vulkan build turns the GPU off with `Gpu=0`, because the Vulkan driver cannot be hidden. With a large model, the CPU test takes a while.
 
 GitHub Actions (`.github/workflows/ci.yml`) builds without CUDA on every pull request and push to master, and runs ctest with `ggml-base.en.bin` and 7 patterns of translation integration tests. Tests that use the GPU and translation with a real llama-server are not checked in CI.
@@ -220,7 +240,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-Each zip contains `Plugins\` (the plugin and DLLs), `setup.ps1`, the README and the licenses. Running `setup.ps1 -Build .` in the extracted folder copies the plugin and downloads the model. The CUDA version is built with CUDA 12.9 and supports Turing (RTX 20) and later GPUs. The CUDA runtime is not included. The Vulkan version is built with Vulkan SDK 1.4.370.0 and uses the Vulkan driver of the GPU.
+All three are built with the Parakeet engine (speech.cpp 0.18.1, whose release zip is checked against its SHA-256). Each zip contains `Plugins\` (the plugin and DLLs, speech.cpp's in `Plugins\WhisperCaption\speech\`), `setup.ps1`, the README and the licenses. Running `setup.ps1 -Build .` in the extracted folder copies the plugin and downloads the model; add `-Parakeet` for Parakeet. The models are not included. The CUDA version is built with CUDA 12.9 and supports Turing (RTX 20) and later GPUs. The CUDA runtime is not included. The Vulkan version is built with Vulkan SDK 1.4.370.0 and uses the Vulkan driver of the GPU.
 
 When the workflow is run manually from the Actions page, no Release is created, and the zips are kept as workflow artifacts.
 
@@ -256,10 +276,10 @@ python tests/translation.py build --launch --failure
 
 | Path | Contents |
 |---|---|
-| `src\` | The plugin (`WhisperCaption.cpp`), recognition (`Recognizer.cpp/.h`: the worker thread and the captions; `Engine.h`: the interface of a speech recognizer; `WhisperEngine.cpp`: whisper.cpp), translation (`Translator.cpp`), settings and the settings dialog (`Settings.cpp/.h`, `WhisperCaption.rc`) |
+| `src\` | The plugin (`WhisperCaption.cpp`), recognition (`Recognizer.cpp/.h`: the worker thread and the captions; `Engine.h`: the interface of a speech recognizer; `WhisperEngine.cpp`: whisper.cpp; `SpeechEngine.cpp`: speech.cpp and Parakeet), translation (`Translator.cpp`), settings and the settings dialog (`Settings.cpp/.h`, `WhisperCaption.rc`) |
 | `sdk\TVTestPlugin.h` | TVTest plugin SDK header. A copy of `sdk/TVTestPlugin.h` from [nanaka5437/TVTest](https://github.com/nanaka5437/TVTest) (commit `b5a7a27d`); the header itself is CC0 |
 | `third_party\whisper.cpp` | whisper.cpp (git submodule, MIT License) |
-| `scripts\setup.ps1` | Downloads the model, llama-server and TranslateGemma, and sets up the ini |
+| `scripts\setup.ps1` | Downloads the Whisper or Parakeet model, llama-server and TranslateGemma, and sets up the ini |
 | `tests\` | Integration test host and ctest scripts |
 
 ## License
@@ -268,4 +288,6 @@ WhisperCaption is under the [MIT License](LICENSE). Bundled and referenced compo
 
 - `sdk\TVTestPlugin.h`: CC0
 - `third_party\whisper.cpp`: MIT
+- speech.cpp (`Plugins\WhisperCaption\speech\` in the release zips): MIT (`LICENSE-speech.cpp`). Its ggml DLLs are under ggml's MIT License, as in `LICENSE-whisper.cpp`
+- Parakeet TDT-CTC 0.6B ja (NVIDIA): CC-BY-4.0. Silero VAD: MIT. `setup.ps1` downloads them; they are not in the release zips
 - Trained whisper models (ggml format): follow the terms of each model's distributor

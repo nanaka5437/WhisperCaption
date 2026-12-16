@@ -7,7 +7,8 @@
 // --init-only loads, initializes and finalizes the plugin without enabling
 // it, so it needs only WhisperCaption.tvtp (whisper.dll is delay-loaded).
 // --settings drives the settings dialog and checks the ini it saves. It needs
-// WhisperCaption.tvtp and a WhisperCaption folder with a.bin and b.bin.
+// WhisperCaption.tvtp and a WhisperCaption folder with a.bin, b.bin and the
+// GGUF files of tests/settings.cmake.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
@@ -273,8 +274,9 @@ static int SettingsTest()
 		CHECK(Item(dialog, IDC_THREADS).empty());
 		CHECK(Item(dialog, IDC_STEP) == L"1500" && Item(dialog, IDC_LENGTH) == L"10000" && Item(dialog, IDC_SILENCE) == L"100");
 		CHECK(IsDlgButtonChecked(dialog, IDC_GPU) && IsDlgButtonChecked(dialog, IDC_OVERLAY));
-		CHECK(SendDlgItemMessageW(dialog, IDC_MODEL, CB_GETCOUNT, 0, 0) == 2);
+		CHECK(SendDlgItemMessageW(dialog, IDC_MODEL, CB_GETCOUNT, 0, 0) == 3);
 		CHECK(SendDlgItemMessageW(dialog, IDC_MODEL, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"b.bin")) >= 0);
+		CHECK(SendDlgItemMessageW(dialog, IDC_MODEL, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"parakeet-test.gguf")) >= 0);
 		SetDlgItemTextW(dialog, IDC_STEP, L"100");
 		Press(dialog, IDOK);
 		// Still open: run the rest after the dialog has handled the refusal.

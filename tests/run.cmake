@@ -16,13 +16,22 @@ file(MAKE_DIRECTORY "${WORK_DIR}/WhisperCaption")
 file(COPY "${PLUGINS_DIR}/WhisperCaption.tvtp" DESTINATION "${WORK_DIR}")
 file(GLOB dlls "${PLUGINS_DIR}/WhisperCaption/*.dll")
 file(COPY ${dlls} DESTINATION "${WORK_DIR}/WhisperCaption")
+if(IS_DIRECTORY "${PLUGINS_DIR}/WhisperCaption/speech")
+    file(COPY "${PLUGINS_DIR}/WhisperCaption/speech" DESTINATION "${WORK_DIR}/WhisperCaption")
+endif()
 
 if(NOT DEFINED GPU)
     set(GPU 1)
 endif()
 file(TO_NATIVE_PATH "${MODEL}" model_native)
+set(vad_line "")
+if(DEFINED VAD_MODEL)
+    # VAD_MODEL (optional): the Silero VAD model of the Parakeet engine.
+    file(TO_NATIVE_PATH "${VAD_MODEL}" vad_native)
+    set(vad_line "VadModel=${vad_native}\r\n")
+endif()
 file(WRITE "${WORK_DIR}/WhisperCaption.ini"
-    "[Settings]\r\nModel=${model_native}\r\nLanguage=${LANGUAGE}\r\nGpu=${GPU}\r\n")
+    "[Settings]\r\nModel=${model_native}\r\nLanguage=${LANGUAGE}\r\nGpu=${GPU}\r\n${vad_line}")
 
 # DEVICE (optional): gpu or cpu, the device the status must show. cpu also
 # hides the CUDA runtime from the plugin.
