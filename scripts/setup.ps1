@@ -1,14 +1,16 @@
 ﻿<#
 .SYNOPSIS
-WhisperCaption のモデルと、ローカル翻訳用の llama-server・TranslateGemma をダウンロードして設定します。
+WhisperCaption のモデル (Whisper または Parakeet) と、ローカル翻訳用の llama-server・TranslateGemma をダウンロードして設定します。
 
 .DESCRIPTION
 TVTest の Plugins フォルダーを指定して実行します。TVTest は終了しておいてください。
 
 - Whisper のモデルを Plugins\WhisperCaption\ に置きます。
+- -Parakeet を付けると、Whisper の代わりに Parakeet (日本語専用) のモデルと Silero VAD のモデルを
+  Plugins\WhisperCaption\ に置き、Parakeet を使う設定を ini に書きます。
 - -Translation を付けると、llama.cpp の llama-server を Plugins\WhisperCaption\llama-server\ に、
   TranslateGemma 4B (Q4_K_M) を Plugins\WhisperCaption\ に置き、翻訳と自動起動の設定を ini に書きます。
-- -Build を付けると、ビルドした build\Plugins の中身 (WhisperCaption.tvtp と DLL) もコピーします。
+- -Build を付けると、ビルドした build\Plugins の中身 (WhisperCaption.tvtp と DLL、speech\ フォルダー) もコピーします。
 
 ダウンロードしたファイルは、スクリプトに書いた SHA-256 と照合します。ハッシュが合うファイルが
 すでにあれば取り直しません。ini は指定したキーだけを書き換え、ほかの行とコメントは残します。
@@ -18,6 +20,9 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\P
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build -Model small
+
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build -Parakeet
 #>
 [CmdletBinding()]
 param(
@@ -26,6 +31,8 @@ param(
     # Whisper のモデル。GPU なら large-v3-turbo-q5_0、CPU だけなら small か medium
     [ValidateSet('large-v3-turbo-q5_0', 'large-v3-turbo-q8_0', 'large-v3-turbo', 'medium', 'small')]
     [string]$Model = 'large-v3-turbo-q5_0',
+    # Whisper の代わりに Parakeet (日本語専用) を使う。-Model は無視する
+    [switch]$Parakeet,
     # llama-server と TranslateGemma も用意し、翻訳を有効にする
     [switch]$Translation,
     # llama-server の種類。auto は NVIDIA のドライバーから CUDA 13.5 / 12.4 を選び、それ以外は Vulkan
@@ -48,6 +55,15 @@ $WhisperModels = @{
     'medium'              = '6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208'
     'small'               = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
 }
+# Parakeet TDT-CTC 0.6B ja (NVIDIA, CC-BY-4.0) and Silero VAD (MIT) in speech.cpp's GGUF format, at pinned revisions.
+$ParakeetModels = @(
+    @{ Name = 'parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf'
+       Url  = 'https://huggingface.co/sakasegawa/parakeet-tdt_ctc-0.6b-ja-GGUF/resolve/a9bbd064d7bfb57804f5a919bb0446292e600e0d/parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf'
+       Hash = '6ff90c5240f0778dfb44816916eb3c8e634645e120170d6ae43c0f50a11d79d0' },
+    @{ Name = 'silero-vad-309K-v6.2-F32.gguf'
+       Url  = 'https://huggingface.co/sakasegawa/silero-vad-GGUF/resolve/7fcb7aa2a70c312f8579fc987b3e1cdecf9321ca/silero-vad-309K-v6.2-F32.gguf'
+       Hash = '2fc312514e5fc4fa4ffd02b25c76a4853fa4130e8fb9777d01502183b01238cb' }
+)
 $LlamaPackages = @{
     'cuda-13.5' = @(
         @{ Name = "llama-$LlamaBuild-bin-win-cuda-13.5-x64.zip"; Hash = 'a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a' },
@@ -140,12 +156,29 @@ if ($Build) {
     if (-not (Test-Path -LiteralPath (Join-Path $source 'WhisperCaption.tvtp'))) { throw "ビルド結果がありません: $source" }
     Copy-Item -LiteralPath (Join-Path $source 'WhisperCaption.tvtp') -Destination $Plugins -Force
     Copy-Item -Path (Join-Path $source 'WhisperCaption\*.dll') -Destination $folder -Force
+    # speech.cpp's DLLs (Parakeet) have a folder of their own: its ggml is not whisper.cpp's.
+    $speech = Join-Path $source 'WhisperCaption\speech'
+    if (Test-Path -LiteralPath (Join-Path $speech 'speech.dll')) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $folder 'speech') | Out-Null
+        Copy-Item -Path (Join-Path $speech '*.dll') -Destination (Join-Path $folder 'speech') -Force
+    }
 }
 
-Write-Host "Whisper のモデル ($Model)"
-$modelFile = "ggml-$Model.bin"
-Get-Verified "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$modelFile" (Join-Path $folder $modelFile) $WhisperModels[$Model]
-$settings = [ordered]@{ Model = $modelFile }
+if ($Parakeet) {
+    if (-not (Test-Path -LiteralPath (Join-Path $folder 'speech\speech.dll'))) {
+        throw "Parakeet 用の speech.dll がありません: $(Join-Path $folder 'speech')。Parakeet に対応したプラグインを -Build でコピーしてください。"
+    }
+    Write-Host "Parakeet と Silero VAD のモデル"
+    foreach ($file in $ParakeetModels) {
+        Get-Verified $file.Url (Join-Path $folder $file.Name) $file.Hash
+    }
+    $settings = [ordered]@{ Model = $ParakeetModels[0].Name; VadModel = $ParakeetModels[1].Name }
+} else {
+    Write-Host "Whisper のモデル ($Model)"
+    $modelFile = "ggml-$Model.bin"
+    Get-Verified "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$modelFile" (Join-Path $folder $modelFile) $WhisperModels[$Model]
+    $settings = [ordered]@{ Model = $modelFile }
+}
 
 if ($Translation) {
     $kind = Select-Backend

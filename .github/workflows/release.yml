@@ -1,4 +1,5 @@
-# Builds the CPU and the CUDA plugin and packs each into a zip.
+# Builds the CPU and the CUDA plugin, each with the Parakeet engine
+# (speech.cpp), and packs each into a zip.
 # A pushed tag v* publishes the zips as a GitHub release.
 # Run by hand (workflow_dispatch), or for a pull request that changes this
 # workflow, it only keeps the zips as workflow artifacts.
@@ -28,6 +29,12 @@ jobs:
       CUDA_INSTALLER_SHA256: de45c336ab4e9825018b546357dc9de5ded9f89c4f5200ef52b8eeac3b1b4072
       # Turing, Ampere and Ada. Newer GPUs compile the Ada PTX when the plugin loads.
       CUDA_ARCHITECTURES: 75-real;86-real;89
+      # speech.cpp's release for Windows (MIT), which runs Parakeet: speech.h,
+      # speech.lib and its DLLs, with ggml's CPU and Vulkan backends. Its
+      # LICENSE comes from the same tag.
+      SPEECH_VERSION: 0.18.1
+      SPEECH_SHA256: aa4221da68a04693195ee534a5370d54c0a5564728d98b71d80e46a391bf3695
+      SPEECH_LICENSE_SHA256: 688f8aca0abe167966d277ed00bd594a5a51b028a4fbc1516ff9de7ef05c521a
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,6 +63,23 @@ jobs:
           "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
           "$cuda\bin" >> $env:GITHUB_PATH
 
+      - name: Get speech.cpp
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'speech.zip'
+          $url = "https://github.com/nyosegawa/speech.cpp/releases/download/v$env:SPEECH_VERSION/speech-$env:SPEECH_VERSION-windows-x64-vulkan.zip"
+          curl.exe -fL --retry 3 -s -S -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }
+          if ((Get-FileHash $zip).Hash -ne $env:SPEECH_SHA256) { throw "SHA-256 mismatch: $url" }
+          $dir = Join-Path $env:RUNNER_TEMP 'speech'
+          Expand-Archive $zip -DestinationPath $dir
+          $license = Join-Path $dir 'LICENSE'
+          $url = "https://raw.githubusercontent.com/nyosegawa/speech.cpp/v$env:SPEECH_VERSION/LICENSE"
+          curl.exe -fL --retry 3 -s -S -o $license $url
+          if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }
+          if ((Get-FileHash $license).Hash -ne $env:SPEECH_LICENSE_SHA256) { throw "SHA-256 mismatch: $url" }
+          "SPEECH_CPP_DIR=$dir" >> $env:GITHUB_ENV
+
       # CUDA 12.9 does not accept the newest MSVC: use the 14.44 toolset for it, as in the README.
       - uses: ./.github/actions/msvc
         with:
@@ -64,7 +88,7 @@ jobs:
       - name: Configure
         shell: pwsh
         run: |
-          $options = @('-B', 'build', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release')
+          $options = @('-B', 'build', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DSPEECH_CPP_DIR=$env:SPEECH_CPP_DIR")
           if ('${{ matrix.variant }}' -eq 'cuda') {
             $options += '-DGGML_CUDA=ON', "-DCMAKE_CUDA_ARCHITECTURES=$env:CUDA_ARCHITECTURES"
           }
@@ -86,8 +110,13 @@ jobs:
           New-Item -ItemType Directory -Force "$root/Plugins/WhisperCaption" | Out-Null
           Copy-Item build/Plugins/WhisperCaption.tvtp "$root/Plugins/"
           Copy-Item build/Plugins/WhisperCaption/*.dll "$root/Plugins/WhisperCaption/"
+          # speech.cpp's DLLs, in a folder of their own: its ggml is not whisper.cpp's.
+          New-Item -ItemType Directory -Force "$root/Plugins/WhisperCaption/speech" | Out-Null
+          Copy-Item build/Plugins/WhisperCaption/speech/*.dll "$root/Plugins/WhisperCaption/speech/"
+          if (-not (Test-Path "$root/Plugins/WhisperCaption/speech/speech.dll")) { throw "speech.dll is missing" }
           Copy-Item scripts/setup.ps1, README.md, LICENSE $root
           Copy-Item third_party/whisper.cpp/LICENSE "$root/LICENSE-whisper.cpp"
+          Copy-Item (Join-Path $env:SPEECH_CPP_DIR 'LICENSE') "$root/LICENSE-speech.cpp"
           Compress-Archive -Path $root -DestinationPath "dist/$name.zip"
           Get-ChildItem -Recurse $root | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
 
@@ -123,12 +152,17 @@ jobs:
           | `WhisperCaption-*-cuda.zip` | NVIDIA GPU (CUDA 12) version. On a PC without a GPU or the CUDA runtime, speech is recognized on the CPU |
           | `WhisperCaption-*-cpu.zip` | CPU version |
 
+          Both include the Parakeet engine ([speech.cpp](https://github.com/nyosegawa/speech.cpp) v0.18.1), a Japanese-only speech recognizer that runs fast on the CPU and on GPUs through Vulkan.
+
           ## Installation
 
-          Exit TVTest and run the following in the folder where you extracted the zip. It copies the plugin and downloads the Whisper model. With `-Translation`, it also sets up llama-server and TranslateGemma for local translation.
+          Exit TVTest and run the following in the folder where you extracted the zip. It copies the plugin and downloads the Whisper model. With `-Parakeet`, it downloads the Parakeet and Silero VAD models instead and uses Parakeet. With `-Translation`, it also sets up llama-server and TranslateGemma for local translation.
 
           ```bat
           powershell -ExecutionPolicy Bypass -File setup.ps1 -Plugins "C:\TVTest\Plugins" -Build .
+
+          rem Parakeet (Japanese only) in place of Whisper
+          powershell -ExecutionPolicy Bypass -File setup.ps1 -Plugins "C:\TVTest\Plugins" -Build . -Parakeet
           ```
 
           To use the GPU with the CUDA version, you need the CUDA 12 runtime (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`). Install CUDA Toolkit 12.x, or put these DLLs in `Plugins\WhisperCaption\`. See the README for details.
