@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 #include "Engine.h"
 #include "Recognizer.h"
 #include "Text.h"
@@ -15,11 +17,27 @@ constexpr int ApiMajor = 4; // speech.cpp's C API that this file is written for
 constexpr long long LeadSamples = SampleRate;
 // The most audio kept, whatever the detection says.
 constexpr long long MaxSamples = SampleRate * 60;
+// Parakeet writes words for music, songs and sound effects too. Silero VAD
+// finds speech in them with a probability above the threshold of 0.5, but
+// seldom above 0.7, which speech passes: a region is recognized only when a
+// second detection with that threshold finds MinStrictSamples of speech in it.
+// It loses some short interjections, such as "はあ" or "どうぞ".
+constexpr double StrictThreshold = 0.7;
+constexpr long long MinStrictSamples = SampleRate / 10;
 
 void Log(speech_log_level level, const char *text, void *)
 {
 	if (level >= SPEECH_LOG_WARN)
 		OutputDebugStringA(text);
+}
+
+// Whether text has a letter or a digit: Parakeet can write a lone "?".
+bool Wordy(const std::wstring &text)
+{
+	std::vector<WORD> types(text.size());
+	if (text.empty() || !GetStringTypeW(CT_CTYPE1, text.c_str(), static_cast<int>(text.size()), types.data()))
+		return false;
+	return std::any_of(types.begin(), types.end(), [](WORD type) { return (type & (C1_ALPHA | C1_DIGIT)) != 0; });
 }
 
 std::wstring LastError()
@@ -56,7 +74,9 @@ public:
 	~SpeechEngine() override
 	{
 		speech_detection_free(m_Detection);
+		speech_detection_free(m_StrictDetection);
 		speech_request_free(m_Regions);
+		speech_request_free(m_Strict);
 		speech_model_free(m_Vad);
 		speech_model_free(m_Model);
 	}
@@ -137,7 +157,12 @@ public:
 			&& speech_request_set_float(m_Regions, threshold, 0.5) == SPEECH_OK
 			&& speech_request_set_int(m_Regions, pad, 300) == SPEECH_OK
 			&& speech_request_set_int(m_Regions, silence, 500) == SPEECH_OK
-			&& speech_request_set_float(m_Regions, longest, std::max(2000, settings.LengthMs) / 1000.0) == SPEECH_OK;
+			&& speech_request_set_float(m_Regions, longest, std::max(2000, settings.LengthMs) / 1000.0) == SPEECH_OK
+			// The second detection: no padding, and no gap of silence in its speech.
+			&& speech_request_new(m_Vad, &m_Strict) == SPEECH_OK
+			&& speech_request_set_float(m_Strict, threshold, StrictThreshold) == SPEECH_OK
+			&& speech_request_set_int(m_Strict, pad, 0) == SPEECH_OK
+			&& speech_request_set_int(m_Strict, silence, 100) == SPEECH_OK;
 		m_Timestamps = timestamps;
 		if (!ok || !Start(0)) {
 			status(L"VAD を開始できません: " + LastError());
@@ -161,17 +186,26 @@ public:
 		if (!m_Detection)
 			return output;
 		m_Audio.insert(m_Audio.end(), audio, audio + count);
-		if (speech_detection_push(m_Detection, audio, count) != SPEECH_OK) {
+		if (speech_detection_push(m_Detection, audio, count) != SPEECH_OK
+				|| speech_detection_push(m_StrictDetection, audio, count) != SPEECH_OK) {
 			// A detection that failed takes no more audio: start another one.
 			Start(m_AudioStart + static_cast<long long>(m_Audio.size()));
 			return output;
 		}
 
+		for (const size_t regions = speech_detection_region_count(m_StrictDetection); m_NextStrict < regions; ++m_NextStrict) {
+			double start, end;
+			if (speech_detection_region(m_StrictDetection, m_NextStrict, &start, &end) == SPEECH_OK)
+				m_Speech.push_back({m_Origin + Samples(start), m_Origin + Samples(end)});
+		}
 		for (const size_t regions = speech_detection_region_count(m_Detection); m_Next < regions; ++m_Next) {
 			double start, end;
 			if (speech_detection_region(m_Detection, m_Next, &start, &end) != SPEECH_OK)
 				continue;
-			if (!Recognize(m_Origin + Samples(start), m_Origin + Samples(end), context, output.Cues))
+			const long long first = m_Origin + Samples(start), last = m_Origin + Samples(end);
+			if (Speech(first, last) < MinStrictSamples)
+				continue; // Music or noise
+			if (!Recognize(first, last, context, output.Cues))
 				return {}; // Aborted: the Recognizer restarts the engine.
 		}
 
@@ -182,6 +216,7 @@ public:
 		if (speech_detection_speaking(m_Detection, &start, nullptr))
 			keep = std::min(keep, m_Origin + Samples(start));
 		Drop(std::max(keep, end - MaxSamples));
+		std::erase_if(m_Speech, [this](const auto &speech) { return speech.second <= m_AudioStart; });
 
 		if (!output.Cues.empty()) {
 			output.Kind = Output::Final;
@@ -192,15 +227,34 @@ public:
 	}
 
 private:
-	// Starts a new detection whose audio begins at position.
+	// Starts new detections whose audio begins at position.
 	bool Start(long long position)
 	{
 		speech_detection_free(m_Detection);
-		m_Detection = nullptr;
+		speech_detection_free(m_StrictDetection);
+		m_Detection = m_StrictDetection = nullptr;
 		m_Origin = m_AudioStart = position;
 		m_Audio.clear();
-		m_Next = 0;
-		return speech_detection_start(m_Regions, SampleRate, &m_Detection) == SPEECH_OK;
+		m_Speech.clear();
+		m_Next = m_NextStrict = 0;
+		return speech_detection_start(m_Regions, SampleRate, &m_Detection) == SPEECH_OK
+			&& speech_detection_start(m_Strict, SampleRate, &m_StrictDetection) == SPEECH_OK;
+	}
+
+	// The samples from first to last that the second detection finds speech in,
+	// the speech under way included.
+	long long Speech(long long first, long long last) const
+	{
+		long long total = 0;
+		auto add = [&](long long start, long long end) {
+			total += std::max(0LL, std::min(last, end) - std::max(first, start));
+		};
+		for (const auto &[start, end] : m_Speech)
+			add(start, end);
+		double start;
+		if (speech_detection_speaking(m_StrictDetection, &start, nullptr))
+			add(m_Origin + Samples(start), m_AudioStart + static_cast<long long>(m_Audio.size()));
+		return total;
 	}
 
 	// Drops the audio before position.
@@ -246,12 +300,12 @@ private:
 				const char *text = nullptr;
 				if (speech_result_segment(recognized, i, &start, &end, &text) != SPEECH_OK || !text)
 					continue;
-				if (auto sentence = Trim(Widen(text)); !sentence.empty())
+				if (auto sentence = Trim(Widen(text)); Wordy(sentence))
 					cues.push_back({first + Samples(start), first + std::max(Samples(start), Samples(end)), std::move(sentence)});
 			}
 			// No times: the whole region is one caption.
 			if (!segments) {
-				if (auto all = Trim(Widen(speech_result_text(recognized))); !all.empty())
+				if (auto all = Trim(Widen(speech_result_text(recognized))); Wordy(all))
 					cues.push_back({first, last, std::move(all)});
 			}
 		}
@@ -261,12 +315,15 @@ private:
 
 	speech_model *m_Model = nullptr, *m_Vad = nullptr;
 	speech_request *m_Regions = nullptr;      // The detection's options
-	speech_detection *m_Detection = nullptr;
+	speech_request *m_Strict = nullptr;       // The second detection's
+	speech_detection *m_Detection = nullptr, *m_StrictDetection = nullptr;
 	speech_option m_Timestamps{};
 	bool m_Gpu = false;
 	std::wstring m_Language;
 	long long m_Origin = 0;     // Position of the detection's first sample
 	size_t m_Next = 0;          // The detection's next region to recognize
+	size_t m_NextStrict = 0;    // The second detection's next region
+	std::vector<std::pair<long long, long long>> m_Speech; // Its regions, as positions
 	std::vector<float> m_Audio; // 16 kHz mono from m_AudioStart, for the regions
 	long long m_AudioStart = 0;
 };
