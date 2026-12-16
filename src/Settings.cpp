@@ -95,6 +95,11 @@ void ListModels(HWND dialog, const SettingsDialog &self)
 	SetWindowTextW(combo, text.c_str());
 }
 
+// The names of TranslationFormat in the ini, in its order.
+constexpr const wchar_t *FormatNames[] = {L"generic", L"translategemma", L"plamo"};
+// And in the dialog.
+constexpr const wchar_t *FormatLabels[] = {L"汎用（指示文）", L"TranslateGemma", L"PLaMo 3 Translate"};
+
 void Show(HWND dialog, const SettingsDialog &self, const PluginSettings &s)
 {
 	SetDlgItemTextW(dialog, IDC_DIRECTORY, s.Directory.c_str());
@@ -102,7 +107,7 @@ void Show(HWND dialog, const SettingsDialog &self, const PluginSettings &s)
 	ListModels(dialog, self);
 	const auto &t = s.Translation;
 	CheckDlgButton(dialog, IDC_TRANSLATE, t.Enabled ? BST_CHECKED : BST_UNCHECKED);
-	CheckDlgButton(dialog, IDC_GEMMA, t.TranslateGemma ? BST_CHECKED : BST_UNCHECKED);
+	SendDlgItemMessageW(dialog, IDC_FORMAT, CB_SETCURSEL, static_cast<WPARAM>(t.Format), 0);
 	SetDlgItemInt(dialog, IDC_MINIMUM, t.MinimumMs, FALSE);
 	CheckDlgButton(dialog, IDC_BOTH, t.Both ? BST_CHECKED : BST_UNCHECKED);
 	SetDlgItemInt(dialog, IDC_PORT, t.Port, FALSE);
@@ -143,7 +148,8 @@ bool Read(HWND dialog, PluginSettings &s)
 		return false;
 	auto &t = s.Translation;
 	t.Enabled = IsDlgButtonChecked(dialog, IDC_TRANSLATE) == BST_CHECKED;
-	t.TranslateGemma = IsDlgButtonChecked(dialog, IDC_GEMMA) == BST_CHECKED;
+	t.Format = static_cast<TranslationFormat>(std::clamp<LRESULT>(
+		SendDlgItemMessageW(dialog, IDC_FORMAT, CB_GETCURSEL, 0, 0), 0, std::size(FormatNames) - 1));
 	if (!ReadNumber(dialog, IDC_MINIMUM, {0, 5000}, t.MinimumMs))
 		return false;
 	t.Both = IsDlgButtonChecked(dialog, IDC_BOTH) == BST_CHECKED;
@@ -262,7 +268,12 @@ void PluginSettings::Load(const std::wstring &ini)
 	VadModel = text(L"VadModel", defaults.VadModel);
 	Directory = text(L"Directory", L"");
 	Translation.Enabled = number(L"Translate", 0) != 0;
-	Translation.TranslateGemma = number(L"TranslateGemma", 0) != 0;
+	// TranslateGemma=1 of earlier versions, unless TranslationFormat is there.
+	Translation.Format = number(L"TranslateGemma", 0) ? TranslationFormat::TranslateGemma : TranslationFormat::Generic;
+	const auto format = text(L"TranslationFormat", L"");
+	for (size_t i = 0; i < std::size(FormatNames); ++i)
+		if (!_wcsicmp(format.c_str(), FormatNames[i]))
+			Translation.Format = static_cast<TranslationFormat>(i);
 	Translation.MinimumMs = Clamp(number(L"MinimumCaptionMs", defaults.Translation.MinimumMs), {0, 5000});
 	Translation.Both = number(L"ShowOriginal", 0) != 0;
 	Translation.Port = Clamp(number(L"TranslationPort", 8080), {1, 65535});
@@ -293,7 +304,8 @@ bool PluginSettings::Save(const std::wstring &ini) const
 	ok &= write(L"VadModel", VadModel == PluginSettings().VadModel ? L"" : VadModel);
 	ok &= write(L"Directory", Directory);
 	ok &= write(L"Translate", Translation.Enabled ? L"1" : L"0");
-	ok &= write(L"TranslateGemma", Translation.TranslateGemma ? L"1" : L"0");
+	ok &= write(L"TranslationFormat", FormatNames[static_cast<size_t>(Translation.Format)]);
+	ok &= write(L"TranslateGemma", L""); // Replaced by TranslationFormat
 	ok &= write(L"MinimumCaptionMs", std::to_wstring(Translation.MinimumMs));
 	ok &= write(L"ShowOriginal", Translation.Both ? L"1" : L"0");
 	ok &= write(L"TranslationPort", std::to_wstring(Translation.Port));
@@ -372,7 +384,8 @@ void CreateDefaultIni(const std::wstring &path)
 		L"Overlay=1\r\n"
 		L"; 確定文をローカルの llama-server で翻訳する (1 で有効)\r\n"
 		L"Translate=0\r\nTranslationPort=8080\r\nTranslationModel=local\r\n"
-		L"; TranslateGemma 専用モード (1 で有効)\r\nTranslateGemma=0\r\n"
+		L"; 翻訳の形式。generic: 指示文を付けて送る / translategemma: TranslateGemma / plamo: PLaMo 3 Translate\r\n"
+		L"TranslationFormat=generic\r\n"
 		L"; 翻訳字幕の最低表示時間 (ms、0～5000)\r\nMinimumCaptionMs=1800\r\n"
 		L"TargetLanguage=ja\r\nShowOriginal=0\r\n"
 		L"; llama-server.exe のパス。指定すると翻訳の開始時に起動し、終了時に止めます。相対パスは Directory からの位置\r\n"
@@ -440,6 +453,8 @@ INT_PTR CALLBACK SettingsDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, 
 	case WM_INITDIALOG: {
 		for (auto language : {L"ja", L"en", L"auto", L"zh", L"ko"})
 			SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language));
+		for (auto label : FormatLabels)
+			SendDlgItemMessageW(dialog, IDC_FORMAT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
 		SendDlgItemMessageW(dialog, IDC_SERVER, EM_SETCUEBANNER, TRUE,
 			reinterpret_cast<LPARAM>(L"空欄: 起動済みのサーバーに接続"));
 		for (int id : {IDC_SERVER, IDC_SERVER_MODEL, IDC_SERVER_ARGS})

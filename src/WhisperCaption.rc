@@ -50,7 +50,8 @@ BEGIN
     LTEXT           "モデル名 (--alias):", IDC_STATIC, 14, 282, 72, 8
     EDITTEXT        IDC_ALIAS, 86, 280, 180, 14, ES_AUTOHSCROLL
 
-    AUTOCHECKBOX    "TranslateGemma 専用", IDC_GEMMA, 14, 301, 105, 10, WS_TABSTOP
+    LTEXT           "形式:", IDC_STATIC, 14, 301, 26, 8
+    COMBOBOX        IDC_FORMAT, 42, 299, 82, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "最低表示 (ms):", IDC_STATIC, 130, 301, 72, 8
     EDITTEXT        IDC_MINIMUM, 206, 299, 60, 14, ES_NUMBER | ES_AUTOHSCROLL
 

@@ -67,11 +67,14 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\P
 
 rem Also set up local translation (llama-server and TranslateGemma)
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build -Translation
+
+rem Local translation with PLaMo 3 Translate, which is fast on the CPU alone
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\Plugins" -Build build -Translation -TranslationModel plamo
 ```
 
 - `-Parakeet` uses [Parakeet](#parakeet-japanese) in place of Whisper: it downloads `parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf` (about 660 MB) and `silero-vad-309K-v6.2-F32.gguf` into `Plugins\WhisperCaption\`, and sets `Model` and `VadModel` in the ini. It needs a plugin built with `SPEECH_CPP_DIR`, such as the release zips, and `-Model` is ignored
 - `-Model` selects the Whisper model (`large-v3-turbo-q5_0` (default), `large-v3-turbo-q8_0`, `large-v3-turbo`, `medium`, `small`). It also updates `Model` in the ini
-- `-Translation` puts llama.cpp's llama-server (b13171) in `Plugins\WhisperCaption\llama-server\` and TranslateGemma 4B (Q4_K_M, about 2.5 GB) in `Plugins\WhisperCaption\`. It sets `Translate` and `TranslateGemma` to 1 in the ini and sets `TranslationServer` and `TranslationServerModel` (automatic server start)
+- `-Translation` puts llama.cpp's llama-server (b13171) in `Plugins\WhisperCaption\llama-server\` and a translation model in `Plugins\WhisperCaption\`: TranslateGemma 4B (Q4_K_M, about 2.5 GB) by default, or [PLaMo 3 Translate 0.8B](#using-plamo-3-translate) (Q4_K_M, about 0.57 GB) with `-TranslationModel plamo`. It sets `Translate` to 1 and `TranslationFormat` to the model in the ini, and sets `TranslationServer` and `TranslationServerModel` (automatic server start)
 - The llama-server build is chosen as follows: the CUDA 13.5 build if the NVIDIA driver is R580 or later, the CUDA 12.4 build for older drivers, and the Vulkan build for non-NVIDIA GPUs. You can also choose it with `-Backend cuda-13.5`, `cuda-12.4`, `vulkan` or `cpu`
 - Downloaded files are checked against the SHA-256 values written in the script. Files that are already present are not downloaded again, so you can rerun the script if it stopped partway
 - When updating the translation server, the script extracts the new files into a separate folder, checks the executable, and then switches over. The previous folder is kept as a single `llama-server-backup-<id>` in the same place, and older backups are deleted at the next update. If extracting or switching fails, the old folder is restored and the partly extracted folder is deleted
@@ -143,7 +146,15 @@ Tested with the [TranslateGemma 4B GGUF](https://huggingface.co/bullerwins/trans
 llama-server.exe -m "D:\models\translategemma-4b-it-Q4_K_M.gguf" --jinja --alias local --host 127.0.0.1 --port 18081 -c 2048 -np 1 -ngl 99
 ```
 
-In this example, turn on both 「確定した文を翻訳する」 and 「TranslateGemma 専用」 (TranslateGemma only), and set the port to `18081`. For automatic start, set 「自動起動」 and 「GGUF モデル」; leaving 「起動引数」 at its default gives the same launch as above. The original text is sent as is, and the source and target languages are given in `chat_template_kwargs`. The source language is Whisper's recognition language (with `auto`, the language detected for that segment). For English programs, fixing it to `en` is recommended.
+In this example, turn on 「確定した文を翻訳する」, choose 「TranslateGemma」 in 「形式」 (Format), and set the port to `18081`. For automatic start, set 「自動起動」 and 「GGUF モデル」; leaving 「起動引数」 at its default gives the same launch as above. The original text is sent as is, and the source and target languages are given in `chat_template_kwargs`. The source language is Whisper's recognition language (with `auto`, the language detected for that segment). For English programs, fixing it to `en` is recommended.
+
+### Using PLaMo 3 Translate
+
+[PLaMo 3 Translate 0.8B](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) by Preferred Networks is a translation model about a fifth the size of TranslateGemma 4B. Tested with its Q4_K_M GGUF and llama-server b13171. On a Ryzen 9 5900X with the CPU alone, a caption took about 0.25 seconds against about 2 seconds with TranslateGemma 4B, in both directions between Japanese and English, and its translations of a cooking program were about as good, with fewer mistranslated ingredients but a few dropped words. It translates between Japanese, English and 51 other languages.
+
+Choose 「PLaMo 3 Translate」 in 「形式」 (Format), or set `TranslationFormat=plamo` in the ini. The original text is sent as is, and the languages are given as `source_lang` and `target_lang` in `chat_template_kwargs`; with the recognition language `auto`, the source language is the one detected, and without one PLaMo detects it. The default 「起動引数」 works for it.
+
+PLaMo 3 Translate is under the [PLaMo Community License](https://plamo.preferredai.jp/info/plamo-community-license-en): free for personal and other non-commercial use without registration, with conditions for commercial use.
 
 ### Sentence breaks and display time when translating
 
@@ -187,8 +198,9 @@ SilenceLevel=100
 Overlay=1
 ; Local translation (1 to enable)
 Translate=0
-; TranslateGemma-only mode
-TranslateGemma=0
+; Translation format. generic: sent with an instruction to translate / translategemma: TranslateGemma / plamo: PLaMo 3 Translate.
+; TranslateGemma=1 of earlier versions is read as translategemma
+TranslationFormat=generic
 ; Minimum display time of translated captions over the video (0-5000 ms)
 MinimumCaptionMs=1800
 TranslationPort=8080
@@ -229,7 +241,7 @@ With `-DWHISPERCAPTION_TEST_SPEECH_MODEL` (a Parakeet model), `-DWHISPERCAPTION_
 
 The CUDA and Vulkan builds also run a test that checks that recognition runs on the CPU (`transcribe_jfk_cpu`). The CUDA build hides the CUDA runtime for it. The Vulkan build turns the GPU off with `Gpu=0`, because the Vulkan driver cannot be hidden. With a large model, the CPU test takes a while.
 
-GitHub Actions (`.github/workflows/ci.yml`) builds without CUDA on every pull request and push to master, and runs ctest with `ggml-base.en.bin` and 7 patterns of translation integration tests. Tests that use the GPU and translation with a real llama-server are not checked in CI.
+GitHub Actions (`.github/workflows/ci.yml`) builds without CUDA on every pull request and push to master, and runs ctest with `ggml-base.en.bin` and 9 patterns of translation integration tests. Tests that use the GPU and translation with a real llama-server are not checked in CI.
 
 ## Releases
 
@@ -266,6 +278,7 @@ python tests/translation.py build
 python tests/translation.py build --both
 python tests/translation.py build --failure
 python tests/translation.py build --gemma --both
+python tests/translation.py build --plamo
 python tests/translation.py build --launch
 python tests/translation.py build --launch --failure
 ```
@@ -279,7 +292,7 @@ python tests/translation.py build --launch --failure
 | `src\` | The plugin (`WhisperCaption.cpp`), recognition (`Recognizer.cpp/.h`: the worker thread and the captions; `Engine.h`: the interface of a speech recognizer; `WhisperEngine.cpp`: whisper.cpp; `SpeechEngine.cpp`: speech.cpp and Parakeet), translation (`Translator.cpp`), settings and the settings dialog (`Settings.cpp/.h`, `WhisperCaption.rc`) |
 | `sdk\TVTestPlugin.h` | TVTest plugin SDK header. A copy of `sdk/TVTestPlugin.h` from [nanaka5437/TVTest](https://github.com/nanaka5437/TVTest) (commit `b5a7a27d`); the header itself is CC0 |
 | `third_party\whisper.cpp` | whisper.cpp (git submodule, MIT License) |
-| `scripts\setup.ps1` | Downloads the Whisper or Parakeet model, llama-server and TranslateGemma, and sets up the ini |
+| `scripts\setup.ps1` | Downloads the Whisper or Parakeet model, llama-server and the translation model, and sets up the ini |
 | `tests\` | Integration test host and ctest scripts |
 
 ## License
@@ -290,4 +303,5 @@ WhisperCaption is under the [MIT License](LICENSE). Bundled and referenced compo
 - `third_party\whisper.cpp`: MIT
 - speech.cpp (`Plugins\WhisperCaption\speech\` in the release zips): MIT (`LICENSE-speech.cpp`). Its ggml DLLs are under ggml's MIT License, as in `LICENSE-whisper.cpp`
 - Parakeet TDT-CTC 0.6B ja (NVIDIA): CC-BY-4.0. Silero VAD: MIT. `setup.ps1` downloads them; they are not in the release zips
+- PLaMo 3 Translate 0.8B (Preferred Networks): PLaMo Community License. `setup.ps1 -TranslationModel plamo` downloads it
 - Trained whisper models (ggml format): follow the terms of each model's distributor
