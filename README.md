@@ -8,6 +8,7 @@ The plugin's user interface is in Japanese. This README gives each UI label in J
 
 - Visual Studio 2022 or later (Desktop development with C++). The CMake and Ninja that come with Visual Studio can be used
 - To run on an NVIDIA GPU, CUDA Toolkit 12.x or later (the current ggml does not compile with 11.x)
+- To run on an AMD or Intel GPU, including the integrated GPU of an APU such as the Radeon 780M, the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows) (only for building)
 
 ## Building
 
@@ -27,10 +28,13 @@ cmake --build build
 rem NVIDIA GPU (CUDA). Set ARCHITECTURES for your GPU (86 for RTX 30 series / RTX A4000, 89 for RTX 40 series)
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
 cmake --build build
+
+rem AMD / Intel GPU and APU (Vulkan). The Vulkan SDK installer sets VULKAN_SDK
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
+cmake --build build
 ```
 
 - With CUDA 12.9 and Visual Studio 2026, open the command prompt with the MSVC 14.44 toolset (`vcvars64.bat -vcvars_ver=14.44`), because CUDA 12.x does not support the latest MSVC
-- For non-NVIDIA GPUs, use `-DGGML_VULKAN=ON` (requires the Vulkan SDK; untested)
 - To use whisper.cpp from another location, specify `-DWHISPER_CPP_DIR=...`
 
 After the build, `build\Plugins\` has the same layout as TVTest's Plugins folder.
@@ -42,9 +46,10 @@ build\Plugins\
     whisper.dll, ggml.dll, ggml-base.dll
     ggml-cpu-*.dll (CPU builds per instruction set; the one that fits the PC is chosen automatically)
     ggml-cuda.dll (CUDA build only)
+    ggml-vulkan.dll (Vulkan build only)
 ```
 
-The plugin loads the ggml backends (CPU and CUDA) at run time (`GGML_BACKEND_DL`). Several CPU backends are built, one per instruction set (`GGML_CPU_ALL_VARIANTS`), and the one that fits the PC is chosen. The plugin therefore runs on CPUs other than the one it was built on.
+The plugin loads the ggml backends (CPU, CUDA and Vulkan) at run time (`GGML_BACKEND_DL`). Several CPU backends are built, one per instruction set (`GGML_CPU_ALL_VARIANTS`), and the one that fits the PC is chosen. The plugin therefore runs on CPUs other than the one it was built on.
 
 ## Installation
 
@@ -71,11 +76,14 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Plugins "C:\TVTest\P
 | Environment | Model |
 |---|---|
 | GPU (CUDA) | `large-v3-turbo-q5_0` (default), `large-v3-turbo` |
+| GPU (Vulkan) | `large-v3-turbo-q5_0` (default). On an older or slower integrated GPU, `medium` or `small` |
 | CPU only | `small` or `medium` (`base` and smaller are not accurate enough for Japanese) |
 
 The CUDA build loads the CUDA runtime (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`) from `Plugins\WhisperCaption\` and from the `bin` folders that the `CUDA_PATH` and `CUDA_PATH_V*` environment variables point to. Restart TVTest after installing the CUDA Toolkit. On a PC without the Toolkit, copy these DLLs into `Plugins\WhisperCaption\`.
 
 On a PC without the CUDA runtime or an NVIDIA driver, the CUDA build automatically recognizes speech on the CPU. The status field shows 「認識中 (GPU)」 (Recognizing (GPU)) or 「認識中 (CPU)」 (Recognizing (CPU)), so you can see which one is in use. When running on the CPU, use a smaller model as shown in the table above.
+
+The Vulkan build needs no extra runtime: it uses `vulkan-1.dll`, which comes with the graphics driver of AMD, Intel and NVIDIA GPUs. On a PC without a Vulkan-capable GPU or driver, it recognizes speech on the CPU. If the status field shows 「認識中 (CPU)」 on a PC with a GPU, update the graphics driver. On an APU, the integrated GPU uses part of the main memory as video memory, which the Whisper model and TranslateGemma for local translation share. For NVIDIA GPUs, use the CUDA build, which is usually faster there.
 
 ## Usage
 
@@ -199,20 +207,20 @@ A test host (`tests\Host.cpp`) loads the plugin, converts whisper.cpp's `samples
 - The device shown in the status field (GPU / CPU)
 - Disabling and shutdown
 
-The CUDA build also runs a test that hides the CUDA runtime and checks that recognition runs on the CPU (`transcribe_jfk_cpu`). With a large model, the CPU test takes a while.
+The CUDA and Vulkan builds also run a test that checks that recognition runs on the CPU (`transcribe_jfk_cpu`). The CUDA build hides the CUDA runtime for it. The Vulkan build turns the GPU off with `Gpu=0`, because the Vulkan driver cannot be hidden. With a large model, the CPU test takes a while.
 
 GitHub Actions (`.github/workflows/ci.yml`) builds without CUDA on every pull request and push to master, and runs ctest with `ggml-base.en.bin` and 7 patterns of translation integration tests. Tests that use the GPU and translation with a real llama-server are not checked in CI.
 
 ## Releases
 
-Pushing a tag that starts with `v` makes GitHub Actions (`.github/workflows/release.yml`) build the CPU and CUDA versions and publish a zip for each and `SHA256SUMS.txt` on GitHub Releases. Tags that contain `-`, such as `v1.0.0-beta1`, become pre-releases.
+Pushing a tag that starts with `v` makes GitHub Actions (`.github/workflows/release.yml`) build the CPU, CUDA and Vulkan versions and publish a zip for each and `SHA256SUMS.txt` on GitHub Releases. Tags that contain `-`, such as `v1.0.0-beta1`, become pre-releases.
 
 ```bat
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-Each zip contains `Plugins\` (the plugin and DLLs), `setup.ps1`, the README and the licenses. Running `setup.ps1 -Build .` in the extracted folder copies the plugin and downloads the model. The CUDA version is built with CUDA 12.9 and supports Turing (RTX 20) and later GPUs. The CUDA runtime is not included.
+Each zip contains `Plugins\` (the plugin and DLLs), `setup.ps1`, the README and the licenses. Running `setup.ps1 -Build .` in the extracted folder copies the plugin and downloads the model. The CUDA version is built with CUDA 12.9 and supports Turing (RTX 20) and later GPUs. The CUDA runtime is not included. The Vulkan version is built with Vulkan SDK 1.4.370.0 and uses the Vulkan driver of the GPU.
 
 When the workflow is run manually from the Actions page, no Release is created, and the zips are kept as workflow artifacts.
 
