@@ -36,9 +36,11 @@ add_library(WhisperCaption SHARED
     src/WhisperCaption.cpp
     src/WhisperCaption.rc
     src/CaptionTiming.h
+    src/Engine.h
     src/Translator.cpp
     src/Recognizer.cpp
     src/Recognizer.h
+    src/WhisperEngine.cpp
     src/Settings.cpp
     src/Settings.h
     src/resource.h

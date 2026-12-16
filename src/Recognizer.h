@@ -9,6 +9,8 @@
 #include <vector>
 #include "AudioBuffer.h"
 
+class Engine; // Engine.h
+
 struct Transcript {
 	struct Cue {
 		// Start and End: "H:MM:SS.mmm" since the session started, for subtitles.
@@ -48,7 +50,7 @@ struct RecognizerSettings {
 	float SilenceLevel = 0.01f; // RMS below this is treated as silence
 };
 
-// Recognition runs on the worker thread with whisper.cpp.
+// Recognition runs on the worker thread with an Engine (whisper.cpp).
 // The audio callback never waits for it.
 class Recognizer {
 public:
@@ -83,9 +85,9 @@ private:
 	std::deque<Pending> m_Pending;
 	std::condition_variable m_Queued;
 	std::thread m_Translator;
-	std::wstring m_LastSource, m_TranslationStatus;
+	std::wstring m_TranslationStatus;
 	void Run(RecognizerSettings settings);
-	void Recognize(const RecognizerSettings &settings, struct whisper_context *ctx);
+	void Recognize(const RecognizerSettings &settings, Engine &engine);
 	void SetStatus(const std::wstring &status);
 	std::wstring ActiveStatus() const { return m_Paused ? L"一時停止中" : L"認識中" + m_Device; }
 	static bool Abort(void *data);
