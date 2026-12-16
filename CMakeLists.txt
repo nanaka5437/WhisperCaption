@@ -18,11 +18,13 @@ endif()
 
 # whisper.cpp is built as DLLs that the plugin delay-loads from its own
 # folder, so TVTest does not need them next to TVTest.exe.
-# GPU backends are selected with the usual options, e.g. -DGGML_CUDA=ON.
+# GPU backends are selected with the usual options, e.g. -DGGML_CUDA=ON or
+# -DGGML_VULKAN=ON.
 set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 # The backends are DLLs that the plugin loads at run time: without the CUDA
-# runtime ggml-cuda.dll is skipped and the CPU is used. The CPU backend is
-# built for several instruction sets, and the best one for the PC is picked.
+# runtime (or the Vulkan driver) the GPU backend is skipped and the CPU is
+# used. The CPU backend is built for several instruction sets, and the best
+# one for the PC is picked.
 set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
@@ -106,10 +108,16 @@ if(WHISPERCAPTION_BUILD_TESTS)
     )
 
     if(WHISPERCAPTION_TEST_MODEL)
-        # transcribe_jfk uses the GPU in a GPU build. transcribe_jfk_cpu hides
-        # the CUDA runtime, as on a PC without it, so the CPU must be used.
+        # transcribe_jfk uses the GPU in a GPU build. transcribe_jfk_cpu checks
+        # that the CPU is used: the CUDA build hides the CUDA runtime, as on a
+        # PC without it. The Vulkan driver comes with the graphics driver and
+        # cannot be hidden, so the Vulkan build turns the GPU off (Gpu=0).
         set(devices "")
-        if(GGML_CUDA)
+        set(gpu_build OFF)
+        if(GGML_CUDA OR GGML_VULKAN)
+            set(gpu_build ON)
+        endif()
+        if(gpu_build)
             set(devices gpu cpu)
         endif()
         if(NOT devices)
@@ -117,8 +125,12 @@ if(WHISPERCAPTION_BUILD_TESTS)
         endif()
         foreach(device ${devices})
             set(name transcribe_jfk)
-            if(GGML_CUDA AND device STREQUAL "cpu")
+            set(gpu 1)
+            if(gpu_build AND device STREQUAL "cpu")
                 set(name transcribe_jfk_cpu)
+                if(NOT GGML_CUDA)
+                    set(gpu 0)
+                endif()
             endif()
             add_test(NAME ${name}
                 COMMAND ${CMAKE_COMMAND}
@@ -130,6 +142,7 @@ if(WHISPERCAPTION_BUILD_TESTS)
                     -DEXPECT=country
                     -DLANGUAGE=en
                     -DDEVICE=${device}
+                    -DGPU=${gpu}
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.cmake
             )
             # The CPU is much slower with the large models.

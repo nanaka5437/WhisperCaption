@@ -1,4 +1,4 @@
-# Builds the CPU and the CUDA plugin and packs each into a zip.
+# Builds the CPU, the CUDA and the Vulkan plugin and packs each into a zip.
 # A pushed tag v* publishes the zips as a GitHub release.
 # Run by hand (workflow_dispatch), or for a pull request that changes this
 # workflow, it only keeps the zips as workflow artifacts.
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [cpu, cuda]
+        variant: [cpu, cuda, vulkan]
     runs-on: windows-latest
     timeout-minutes: 150
     env:
@@ -28,6 +28,10 @@ jobs:
       CUDA_INSTALLER_SHA256: de45c336ab4e9825018b546357dc9de5ded9f89c4f5200ef52b8eeac3b1b4072
       # Turing, Ampere and Ada. Newer GPUs compile the Ada PTX when the plugin loads.
       CUDA_ARCHITECTURES: 75-real;86-real;89
+      # LunarG's Vulkan SDK (glslc and the Vulkan headers and loader library for ggml-vulkan).
+      # SHA-256 from https://vulkan.lunarg.com/sdk/sha/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe.txt
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,6 +60,22 @@ jobs:
           "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
           "$cuda\bin" >> $env:GITHUB_PATH
 
+      - name: Install the Vulkan SDK
+        if: matrix.variant == 'vulkan'
+        shell: pwsh
+        run: |
+          $name = "vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          $exe = Join-Path $env:RUNNER_TEMP $name
+          curl.exe -fL --retry 3 -s -S -o $exe "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/$name"
+          if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+          if ((Get-FileHash $exe).Hash -ne $env:VULKAN_SDK_SHA256) { throw "SHA-256 mismatch: $exe" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          $process = Start-Process $exe -ArgumentList '--root', $sdk, '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($process.ExitCode))" }
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw "glslc.exe not found in $sdk" }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+
       # CUDA 12.9 does not accept the newest MSVC: use the 14.44 toolset for it, as in the README.
       - uses: ./.github/actions/msvc
         with:
@@ -67,6 +87,8 @@ jobs:
           $options = @('-B', 'build', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release')
           if ('${{ matrix.variant }}' -eq 'cuda') {
             $options += '-DGGML_CUDA=ON', "-DCMAKE_CUDA_ARCHITECTURES=$env:CUDA_ARCHITECTURES"
+          } elseif ('${{ matrix.variant }}' -eq 'vulkan') {
+            $options += '-DGGML_VULKAN=ON'
           }
           cmake @options
           if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
@@ -121,6 +143,7 @@ jobs:
           | File | Contents |
           |---|---|
           | `WhisperCaption-*-cuda.zip` | NVIDIA GPU (CUDA 12) version. On a PC without a GPU or the CUDA runtime, speech is recognized on the CPU |
+          | `WhisperCaption-*-vulkan.zip` | Vulkan version for AMD and Intel GPUs, including the integrated GPUs of APUs such as the Radeon 780M. Uses the Vulkan runtime that comes with the graphics driver. On a PC without a Vulkan-capable GPU, speech is recognized on the CPU |
           | `WhisperCaption-*-cpu.zip` | CPU version |
 
           ## Installation
@@ -132,6 +155,8 @@ jobs:
           ```
 
           To use the GPU with the CUDA version, you need the CUDA 12 runtime (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`). Install CUDA Toolkit 12.x, or put these DLLs in `Plugins\WhisperCaption\`. See the README for details.
+
+          The Vulkan version needs no extra runtime: it uses the Vulkan driver of the GPU (`vulkan-1.dll`). Update the graphics driver if the GPU is not used.
           EOF
           prerelease=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
