@@ -1,0 +1,303 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <algorithm>
+#include <cmath>
+#include "Engine.h"
+#include "Recognizer.h"
+#include "CaptionTiming.h"
+#include "whisper.h"
+#include "ggml-backend.h"
+
+namespace {
+static_assert(WHISPER_SAMPLE_RATE == Engine::SampleRate);
+constexpr int SampleRate = Engine::SampleRate;
+constexpr size_t KeepSamples = SampleRate / 5;  // Overlap kept between windows (200 ms)
+constexpr size_t TailSamples = SampleRate * 7 / 10; // Trailing silence that ends an utterance
+
+float Rms(const float *begin, const float *end)
+{
+	if (begin == end)
+		return 0;
+	double sum = 0;
+	for (auto p = begin; p != end; ++p)
+		sum += double(*p) * *p;
+	return static_cast<float>(std::sqrt(sum / (end - begin)));
+}
+
+std::wstring Widen(const char *utf8)
+{
+	const int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+	if (length <= 1)
+		return {};
+	std::wstring text(length - 1, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, text.data(), length);
+	return text;
+}
+
+std::string Narrow(const std::wstring &text)
+{
+	const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+	if (length <= 1)
+		return {};
+	std::string bytes(length - 1, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, bytes.data(), length, nullptr, nullptr);
+	return bytes;
+}
+
+std::wstring Trim(std::wstring text)
+{
+	const auto first = text.find_first_not_of(L" \t\r\n");
+	if (first == std::wstring::npos)
+		return {};
+	return text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
+}
+
+void Log(ggml_log_level level, const char *text, void *)
+{
+	if (level >= GGML_LOG_LEVEL_WARN)
+		OutputDebugStringA(text);
+}
+
+// Loads whisper.dll, ggml.dll and the ggml backends from the plugin's folder.
+// The backends (ggml-cpu-*.dll, ggml-cuda.dll, ...) are loaded at run time, so
+// a GPU backend whose runtime is missing is just skipped and the CPU is used.
+// ggml-cuda.dll needs cudart/cublas, found in the folder itself or in the CUDA
+// Toolkit (CUDA_PATH, CUDA_PATH_Vxx_y). ggml loads the backends with plain
+// LoadLibraryW, which does not search those folders, so load them here first
+// while the folders are added; ggml then gets the modules already loaded.
+bool LoadWhisper(const std::wstring &directory)
+{
+	std::vector<DLL_DIRECTORY_COOKIE> cookies;
+	auto add = [&](std::wstring dir) {
+		for (auto sub : {L"\\bin", L"\\bin\\x64"}) {
+			const auto bin = dir + sub;
+			const DWORD attributes = GetFileAttributesW(bin.c_str());
+			if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+				continue;
+			if (auto cookie = AddDllDirectory(bin.c_str()))
+				cookies.push_back(cookie);
+		}
+	};
+	if (auto env = GetEnvironmentStringsW()) {
+		for (auto p = env; *p; p += wcslen(p) + 1) {
+			const std::wstring entry(p);
+			const auto eq = entry.find(L'=');
+			if (eq != std::wstring::npos && entry.rfind(L"CUDA_PATH", 0) == 0)
+				add(entry.substr(eq + 1));
+		}
+		FreeEnvironmentStringsW(env);
+	}
+	constexpr DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+	DWORD mode = 0;
+	SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode); // No dialog for a missing CUDA DLL
+	bool ok = LoadLibraryExW((directory + L"\\whisper.dll").c_str(), nullptr, flags) != nullptr;
+	WIN32_FIND_DATAW found;
+	HANDLE find = ok ? FindFirstFileW((directory + L"\\ggml-*.dll").c_str(), &found) : INVALID_HANDLE_VALUE;
+	if (find != INVALID_HANDLE_VALUE) {
+		do {
+			const std::wstring name(found.cFileName);
+			if (name != L"ggml-base.dll") // Loaded with whisper.dll
+				LoadLibraryExW((directory + L"\\" + name).c_str(), nullptr, flags); // A failure is skipped.
+		} while (FindNextFileW(find, &found));
+		FindClose(find);
+	}
+	for (auto cookie : cookies)
+		RemoveDllDirectory(cookie);
+	if (ok) {
+		ggml_backend_load_all_from_path(Narrow(directory).c_str()); // UTF-8
+		ok = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) != nullptr;
+	}
+	SetThreadErrorMode(mode, nullptr);
+	return ok;
+}
+
+// Recognizes a window that grows by Step() samples: the text so far is the
+// partial text, and the window is committed at a pause in speech or when it
+// reaches LengthMs. Its last 200 ms start the next window, so the first caption
+// of a window may repeat the last one, and is then dropped.
+class WhisperEngine final : public Engine {
+public:
+	~WhisperEngine() override
+	{
+		if (m_Context)
+			whisper_free(m_Context);
+	}
+
+	bool Load(const RecognizerSettings &settings, const std::function<void(const std::wstring &)> &status) override
+	{
+		m_Settings = settings;
+		// whisper.dll and ggml.dll are delay-loaded. Load them from the plugin's
+		// own folder so that their dependencies resolve there too.
+		if (!LoadWhisper(settings.Directory)) {
+			status(L"whisper.dll を読み込めません: " + settings.Directory + L"\\whisper.dll");
+			return false;
+		}
+		if (GetFileAttributesW(settings.Model.c_str()) == INVALID_FILE_ATTRIBUTES) {
+			status(L"モデルがありません: " + settings.Model);
+			return false;
+		}
+		status(L"モデル読み込み中");
+		whisper_log_set(Log, nullptr);
+		auto params = whisper_context_default_params();
+		params.use_gpu = settings.Gpu;
+		m_Context = whisper_init_from_file_with_params(Narrow(settings.Model).c_str(), params);
+		if (!m_Context) {
+			status(L"モデルを読み込めません: " + settings.Model);
+			return false;
+		}
+		// whisper.cpp uses the first GPU when asked to and one is available.
+		m_Gpu = settings.Gpu && (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)
+			|| ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU));
+
+		m_Step = size_t(std::max(500, settings.StepMs)) * SampleRate / 1000;
+		m_Length = std::max(m_Step * 2, size_t(std::max(2000, settings.LengthMs)) * SampleRate / 1000);
+
+		m_Params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+		m_Params.n_threads = std::max(1, settings.Threads);
+		m_Params.language = m_Settings.Language.c_str();
+		m_Params.translate = false;
+		m_Params.no_context = true;       // Conditioning on earlier text tends to loop.
+		m_Params.print_progress = false;
+		m_Params.print_realtime = false;
+		m_Params.print_special = false;
+		m_Params.print_timestamps = false;
+		m_Params.suppress_blank = true;
+		m_Params.suppress_nst = true;     // No "(音楽)" style non-speech tokens
+		m_Params.temperature_inc = 0.0f;  // No fallback decoding. Faster, fewer hallucinations.
+		m_Params.no_speech_thold = 0.6f;
+		return true;
+	}
+
+	bool Gpu() const override { return m_Gpu; }
+	size_t Step() const override { return m_Step; }
+
+	void Restart(long long position) override
+	{
+		m_Window.clear();
+		m_Start = position;
+		m_Last.clear();
+	}
+
+	Output Process(const float *audio, size_t count, const Context &context) override
+	{
+		m_Window.insert(m_Window.end(), audio, audio + count);
+		Output output;
+
+		// Skip inference when the whole window is silent.
+		const float level = Rms(m_Window.data(), m_Window.data() + m_Window.size());
+		if (level < m_Settings.SilenceLevel) {
+			KeepTail(KeepSamples);
+			m_Last.clear(); // The old overlap was replaced by silence.
+			output.Kind = Output::Silence;
+			return output;
+		}
+
+		// Commit at a pause in speech or when the window gets too long.
+		const auto quiet = [&](size_t samples) {
+			return m_Window.size() > samples && Rms(m_Window.data() + m_Window.size() - samples,
+				m_Window.data() + m_Window.size()) < std::max(m_Settings.SilenceLevel, level * 0.35f);
+		};
+		const bool translating = context.Translating;
+		// At short intervals, allow one more inference when a hard cut would
+		// leave a fraction of a spoken word in the next window.
+		const bool grace = translating && m_Step <= SampleRate
+			&& m_Window.size() < m_Length + m_Step && !quiet(TailSamples);
+		const bool limit = m_Window.size() >= m_Length && !grace;
+		// With frequent inference a short pause inside a sentence can land
+		// exactly on the end of a window. Give it a little more context.
+		const size_t pause = translating && m_Step < SampleRate ? SampleRate * 95 / 100 : TailSamples;
+		bool commit = limit || (m_Window.size() >= m_Step * 2 && quiet(pause));
+
+		m_Params.abort_callback = context.Abort;
+		m_Params.abort_callback_user_data = context.AbortData;
+		if (whisper_full(m_Context, m_Params, m_Window.data(), static_cast<int>(m_Window.size())) != 0) {
+			// Aborted by Stop() or Reset(): the loop starts over. Otherwise drop
+			// this window so that a failure does not let it grow without limit.
+			if (!context.Aborted())
+				KeepTail(KeepSamples);
+			return output;
+		}
+
+		std::vector<Cue> cues;
+		long long firstOffset = 0;
+		std::wstring text;
+		const int segments = whisper_full_n_segments(m_Context);
+		for (int i = 0; i < segments; ++i) {
+			if (whisper_full_get_segment_no_speech_prob(m_Context, i) > m_Params.no_speech_thold)
+				continue;
+			auto segment = Trim(Widen(whisper_full_get_segment_text(m_Context, i)));
+			if (segment.empty())
+				continue;
+			// Timestamps are in 10 ms units.
+			const long long t0 = m_Start + whisper_full_get_segment_t0(m_Context, i) * SampleRate / 100;
+			if (cues.empty())
+				firstOffset = t0 - m_Start;
+			const long long t1 = m_Start + whisper_full_get_segment_t1(m_Context, i) * SampleRate / 100;
+			text += segment;
+			// A Whisper segment may end mid-sentence. Translate the whole phrase
+			// with the first start time and the final end time.
+			if (translating && !cues.empty() && !CaptionTiming::SentenceEnd(cues.back().Text)) {
+				auto &previous = cues.back();
+				if (previous.Text.back() < 128 && segment.front() < 128)
+					previous.Text += L' ';
+				previous.Text += segment;
+				previous.End = std::max(t0, t1);
+				continue;
+			}
+			cues.push_back({t0, std::max(t0, t1), std::move(segment)});
+		}
+
+		if (translating && commit && !limit && !cues.empty()
+				&& !CaptionTiming::SentenceEnd(cues.back().Text) && !quiet(SampleRate * 11 / 10))
+			commit = false;
+
+		if (!commit) {
+			output.Kind = Output::Partial;
+			output.Text = std::move(text);
+			return output;
+		}
+
+		// Use the language of this window, including when Language=auto.
+		if (context.Language) {
+			if (const auto code = whisper_lang_str(whisper_full_lang_id(m_Context)))
+				output.Language = Widen(code);
+		}
+		auto previous = std::move(m_Last);
+		m_Last.clear();
+		for (auto &cue : cues) {
+			if (CaptionTiming::Replayed(previous, cue.Text, &cue == &cues.front(), firstOffset, KeepSamples))
+				continue;
+			m_Last = cue.Text;
+			output.Cues.push_back(std::move(cue));
+		}
+		output.Kind = Output::Final;
+		KeepTail(KeepSamples);
+		return output;
+	}
+
+private:
+	// Drops all but the last keep samples of the window.
+	void KeepTail(size_t keep)
+	{
+		if (m_Window.size() > keep) {
+			m_Start += static_cast<long long>(m_Window.size() - keep);
+			m_Window.erase(m_Window.begin(), m_Window.end() - keep);
+		}
+	}
+
+	RecognizerSettings m_Settings; // m_Params.language points into it.
+	whisper_context *m_Context = nullptr;
+	whisper_full_params m_Params{};
+	bool m_Gpu = false;
+	size_t m_Step = 0, m_Length = 0;
+	std::vector<float> m_Window; // 16 kHz mono, the audio being recognized
+	long long m_Start = 0;       // Position of m_Window[0] since the session started
+	std::wstring m_Last;         // The last caption committed, which the next window may repeat
+};
+}
+
+std::unique_ptr<Engine> CreateWhisperEngine()
+{
+	return std::make_unique<WhisperEngine>();
+}

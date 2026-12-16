@@ -256,7 +256,7 @@ python tests/translation.py build --launch --failure
 
 | Path | Contents |
 |---|---|
-| `src\` | The plugin (`WhisperCaption.cpp`), recognition (`Recognizer.cpp/.h`), translation (`Translator.cpp`), settings and the settings dialog (`Settings.cpp/.h`, `WhisperCaption.rc`) |
+| `src\` | The plugin (`WhisperCaption.cpp`), recognition (`Recognizer.cpp/.h`: the worker thread and the captions; `Engine.h`: the interface of a speech recognizer; `WhisperEngine.cpp`: whisper.cpp), translation (`Translator.cpp`), settings and the settings dialog (`Settings.cpp/.h`, `WhisperCaption.rc`) |
 | `sdk\TVTestPlugin.h` | TVTest plugin SDK header. A copy of `sdk/TVTestPlugin.h` from [nanaka5437/TVTest](https://github.com/nanaka5437/TVTest) (commit `b5a7a27d`); the header itself is CC0 |
 | `third_party\whisper.cpp` | whisper.cpp (git submodule, MIT License) |
 | `scripts\setup.ps1` | Downloads the model, llama-server and TranslateGemma, and sets up the ini |
