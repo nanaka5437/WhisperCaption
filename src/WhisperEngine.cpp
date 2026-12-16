@@ -6,6 +6,7 @@
 #include "Engine.h"
 #include "Recognizer.h"
 #include "CaptionTiming.h"
+#include "Text.h"
 #include "whisper.h"
 #include "ggml-backend.h"
 
@@ -23,34 +24,6 @@ float Rms(const float *begin, const float *end)
 	for (auto p = begin; p != end; ++p)
 		sum += double(*p) * *p;
 	return static_cast<float>(std::sqrt(sum / (end - begin)));
-}
-
-std::wstring Widen(const char *utf8)
-{
-	const int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
-	if (length <= 1)
-		return {};
-	std::wstring text(length - 1, L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, text.data(), length);
-	return text;
-}
-
-std::string Narrow(const std::wstring &text)
-{
-	const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
-	if (length <= 1)
-		return {};
-	std::string bytes(length - 1, '\0');
-	WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, bytes.data(), length, nullptr, nullptr);
-	return bytes;
-}
-
-std::wstring Trim(std::wstring text)
-{
-	const auto first = text.find_first_not_of(L" \t\r\n");
-	if (first == std::wstring::npos)
-		return {};
-	return text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
 }
 
 void Log(ggml_log_level level, const char *text, void *)
@@ -127,6 +100,12 @@ public:
 	bool Load(const RecognizerSettings &settings, const std::function<void(const std::wstring &)> &status) override
 	{
 		m_Settings = settings;
+		// speech.cpp's ggml.dll and whisper.cpp's have the same names: a process
+		// can hold only one of them.
+		if (GetModuleHandleW(L"speech.dll")) {
+			status(L"whisper のモデルに切り替えるには TVTest を再起動してください（Parakeet を読み込み済み）");
+			return false;
+		}
 		// whisper.dll and ggml.dll are delay-loaded. Load them from the plugin's
 		// own folder so that their dependencies resolve there too.
 		if (!LoadWhisper(settings.Directory)) {

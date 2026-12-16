@@ -10,6 +10,15 @@ set(WHISPER_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp" CACHE 
 option(WHISPERCAPTION_BUILD_TESTS "Build the integration test host" ON)
 set(WHISPERCAPTION_TEST_MODEL "" CACHE FILEPATH
     "ggml model for the ctest integration test (e.g. ggml-tiny.bin). Empty: no test.")
+# speech.cpp (https://github.com/nyosegawa/speech.cpp) runs Parakeet with
+# Silero VAD. Its release archive for Windows (speech-<version>-windows-x64-vulkan.zip),
+# extracted, has speech.h, speech.lib and the DLLs. Empty: built without it.
+set(SPEECH_CPP_DIR "" CACHE PATH "Extracted speech.cpp release for Windows x64. Empty: no Parakeet engine.")
+set(WHISPERCAPTION_TEST_SPEECH_MODEL "" CACHE FILEPATH
+    "speech.cpp recognition model for the ctest integration test (e.g. parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf). Empty: no test.")
+set(WHISPERCAPTION_TEST_SPEECH_VAD "" CACHE FILEPATH "Silero VAD model of speech.cpp for that test")
+set(WHISPERCAPTION_TEST_SPEECH_WAV "" CACHE FILEPATH "16 kHz mono 16-bit WAV for that test")
+set(WHISPERCAPTION_TEST_SPEECH_EXPECT "" CACHE STRING "A word the transcript of that WAV must contain")
 
 if(NOT EXISTS "${WHISPER_CPP_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "whisper.cpp not found in ${WHISPER_CPP_DIR}. "
@@ -43,6 +52,7 @@ add_library(WhisperCaption SHARED
     src/WhisperEngine.cpp
     src/Settings.cpp
     src/Settings.h
+    src/Text.h
     src/resource.h
 )
 set_target_properties(WhisperCaption PROPERTIES
@@ -58,6 +68,28 @@ target_compile_definitions(WhisperCaption PRIVATE UNICODE _UNICODE)
 target_compile_options(WhisperCaption PRIVATE /utf-8 /W4)
 target_link_libraries(WhisperCaption PRIVATE whisper ggml delayimp windowsapp)
 target_link_options(WhisperCaption PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
+
+# speech.cpp has its own ggml, a fork, in DLLs named as whisper.cpp's. They go
+# in Plugins/WhisperCaption/speech, and a process loads one engine or the other.
+if(SPEECH_CPP_DIR)
+    foreach(file speech.h speech.lib speech.dll ggml.dll ggml-base.dll)
+        if(NOT EXISTS "${SPEECH_CPP_DIR}/${file}")
+            message(FATAL_ERROR "${file} not found in SPEECH_CPP_DIR (${SPEECH_CPP_DIR})")
+        endif()
+    endforeach()
+    target_sources(WhisperCaption PRIVATE src/SpeechEngine.cpp)
+    target_include_directories(WhisperCaption PRIVATE "${SPEECH_CPP_DIR}")
+    target_compile_definitions(WhisperCaption PRIVATE WHISPERCAPTION_SPEECH SPEECH_SHARED)
+    target_link_libraries(WhisperCaption PRIVATE "${SPEECH_CPP_DIR}/speech.lib")
+    target_link_options(WhisperCaption PRIVATE /DELAYLOAD:speech.dll)
+    file(GLOB speech_dlls "${SPEECH_CPP_DIR}/*.dll")
+    add_custom_command(TARGET WhisperCaption POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/Plugins/WhisperCaption/speech"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${speech_dlls} "${CMAKE_BINARY_DIR}/Plugins/WhisperCaption/speech/"
+        COMMENT "Collecting the speech.cpp DLLs"
+        VERBATIM
+    )
+endif()
 
 # Lay out build/Plugins exactly as TVTest's Plugins folder expects:
 #   Plugins/WhisperCaption.tvtp
@@ -137,5 +169,27 @@ if(WHISPERCAPTION_BUILD_TESTS)
             # The CPU is much slower with the large models.
             set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
         endforeach()
+    endif()
+
+    # The Parakeet engine, with its own model, VAD model and Japanese speech.
+    if(SPEECH_CPP_DIR AND WHISPERCAPTION_TEST_SPEECH_MODEL)
+        foreach(var WHISPERCAPTION_TEST_SPEECH_VAD WHISPERCAPTION_TEST_SPEECH_WAV WHISPERCAPTION_TEST_SPEECH_EXPECT)
+            if(NOT ${var})
+                message(FATAL_ERROR "WHISPERCAPTION_TEST_SPEECH_MODEL needs ${var}")
+            endif()
+        endforeach()
+        add_test(NAME transcribe_speech
+            COMMAND ${CMAKE_COMMAND}
+                -DHOST=$<TARGET_FILE:WhisperCaptionTestHost>
+                -DPLUGINS_DIR=${WHISPERCAPTION_PLUGINS_DIR}
+                -DWORK_DIR=${CMAKE_BINARY_DIR}/test-speech
+                -DMODEL=${WHISPERCAPTION_TEST_SPEECH_MODEL}
+                -DVAD_MODEL=${WHISPERCAPTION_TEST_SPEECH_VAD}
+                -DWAV=${WHISPERCAPTION_TEST_SPEECH_WAV}
+                -DEXPECT=${WHISPERCAPTION_TEST_SPEECH_EXPECT}
+                -DLANGUAGE=ja
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.cmake
+        )
+        set_tests_properties(transcribe_speech PROPERTIES TIMEOUT 600)
     endif()
 endif()

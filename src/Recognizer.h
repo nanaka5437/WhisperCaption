@@ -41,7 +41,8 @@ struct TranslationSettings {
 struct RecognizerSettings {
 	TranslationSettings Translation;
 	std::wstring Directory;     // Folder containing whisper.dll and ggml*.dll
-	std::wstring Model;         // Full path of the ggml model file
+	std::wstring Model;         // Full path of the model file: *.bin whisper.cpp, *.gguf speech.cpp (Parakeet)
+	std::wstring VadModel;      // Full path of the Silero VAD model for speech.cpp
 	std::string Language = "ja";
 	int Threads = 4;
 	bool Gpu = true;
@@ -50,7 +51,8 @@ struct RecognizerSettings {
 	float SilenceLevel = 0.01f; // RMS below this is treated as silence
 };
 
-// Recognition runs on the worker thread with an Engine (whisper.cpp).
+// Recognition runs on the worker thread with an Engine: whisper.cpp, or
+// speech.cpp (Parakeet).
 // The audio callback never waits for it.
 class Recognizer {
 public:

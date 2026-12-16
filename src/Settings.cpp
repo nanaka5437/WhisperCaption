@@ -73,15 +73,19 @@ std::wstring ModelDirectory(HWND dialog, const SettingsDialog &self)
 	return directory.empty() ? self.DefaultDirectory : directory;
 }
 
-// Lists the *.bin files of the folder, keeping the text being edited.
+// Lists the models of the folder, keeping the text being edited: whisper.cpp's
+// *.bin and Parakeet's parakeet*.gguf, but not the other GGUF files there, such
+// as the VAD model and TranslateGemma.
 void ListModels(HWND dialog, const SettingsDialog &self)
 {
 	HWND combo = GetDlgItem(dialog, IDC_MODEL);
 	const auto text = GetText(dialog, IDC_MODEL);
 	SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-	WIN32_FIND_DATAW found;
-	HANDLE find = FindFirstFileW((ModelDirectory(dialog, self) + L"\\*.bin").c_str(), &found);
-	if (find != INVALID_HANDLE_VALUE) {
+	for (auto pattern : {L"\\*.bin", L"\\parakeet*.gguf"}) {
+		WIN32_FIND_DATAW found;
+		HANDLE find = FindFirstFileW((ModelDirectory(dialog, self) + pattern).c_str(), &found);
+		if (find == INVALID_HANDLE_VALUE)
+			continue;
 		do {
 			if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
 				SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(found.cFileName));
@@ -184,7 +188,7 @@ void BrowseModel(HWND dialog, const SettingsDialog &self)
 	open.hwndOwner = dialog;
 	open.lpstrFile = file;
 	open.nMaxFile = MAX_PATH;
-	open.lpstrFilter = L"whisper のモデル (*.bin)\0*.bin\0すべてのファイル\0*.*\0";
+	open.lpstrFilter = L"音声認識モデル (*.bin;*.gguf)\0*.bin;*.gguf\0すべてのファイル\0*.*\0";
 	open.lpstrInitialDir = directory.c_str();
 	open.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
 	if (!GetOpenFileNameW(&open))
@@ -255,6 +259,7 @@ void PluginSettings::Load(const std::wstring &ini)
 	};
 	const PluginSettings defaults;
 	Model = text(L"Model", defaults.Model);
+	VadModel = text(L"VadModel", defaults.VadModel);
 	Directory = text(L"Directory", L"");
 	Translation.Enabled = number(L"Translate", 0) != 0;
 	Translation.TranslateGemma = number(L"TranslateGemma", 0) != 0;
@@ -285,6 +290,7 @@ bool PluginSettings::Save(const std::wstring &ini) const
 		return WritePrivateProfileStringW(Section, key, value.empty() ? nullptr : value.c_str(), ini.c_str()) != FALSE;
 	};
 	bool ok = write(L"Model", Model);
+	ok &= write(L"VadModel", VadModel == PluginSettings().VadModel ? L"" : VadModel);
 	ok &= write(L"Directory", Directory);
 	ok &= write(L"Translate", Translation.Enabled ? L"1" : L"0");
 	ok &= write(L"TranslateGemma", Translation.TranslateGemma ? L"1" : L"0");
@@ -312,6 +318,7 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 	RecognizerSettings s;
 	s.Directory = Directory.empty() ? defaultDirectory : Directory;
 	s.Model = IsRelativePath(Model) ? s.Directory + L"\\" + Model : Model;
+	s.VadModel = IsRelativePath(VadModel) ? s.Directory + L"\\" + VadModel : VadModel;
 	s.Translation = Translation;
 	for (auto *path : {&s.Translation.Server, &s.Translation.ServerModel})
 		if (!path->empty() && IsRelativePath(*path))
@@ -332,7 +339,8 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 
 bool PluginSettings::SameRecognition(const PluginSettings &other) const
 {
-	return Translation == other.Translation && Model == other.Model && Directory == other.Directory && Language == other.Language
+	return Translation == other.Translation && Model == other.Model && VadModel == other.VadModel
+		&& Directory == other.Directory && Language == other.Language
 		&& Threads == other.Threads && Gpu == other.Gpu && StepMs == other.StepMs
 		&& LengthMs == other.LengthMs && SilenceLevel == other.SilenceLevel;
 }
@@ -344,6 +352,8 @@ void CreateDefaultIni(const std::wstring &path)
 		L"\uFEFF[Settings]\r\n"
 		L"; モデルのファイル名。相対パスは Directory からの位置\r\n"
 		L"Model=ggml-large-v3-turbo-q5_0.bin\r\n"
+		L"; Parakeet (parakeet*.gguf) で発話の区間を見つける Silero VAD のモデル\r\n"
+		L";VadModel=silero-vad-309K-v6.2-F32.gguf\r\n"
 		L"; whisper.dll とモデルのあるフォルダー。既定はプラグインと同じ場所の WhisperCaption\r\n"
 		L";Directory=D:\\whisper\r\n"
 		L"; 認識する言語。auto で自動判定\r\n"
@@ -464,7 +474,8 @@ INT_PTR CALLBACK SettingsDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, 
 			Show(dialog, self, PluginSettings{});
 			return TRUE;
 		case IDOK: {
-			PluginSettings settings;
+			// Keys the dialog does not show, such as VadModel, keep their values.
+			PluginSettings settings = self.Settings;
 			if (Read(dialog, settings)) {
 				self.Settings = settings;
 				EndDialog(dialog, IDOK);

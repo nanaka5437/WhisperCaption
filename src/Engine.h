@@ -56,4 +56,12 @@ public:
 	virtual Output Process(const float *audio, size_t count, const Context &context) = 0;
 };
 
+// whisper.cpp, for a *.bin model.
 std::unique_ptr<Engine> CreateWhisperEngine();
+// speech.cpp (Parakeet) with Silero VAD, for a *.gguf model. Null when the
+// plugin was built without speech.cpp.
+#ifdef WHISPERCAPTION_SPEECH
+std::unique_ptr<Engine> CreateSpeechEngine();
+#else
+inline std::unique_ptr<Engine> CreateSpeechEngine() { return nullptr; }
+#endif
