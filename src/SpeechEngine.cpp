@@ -73,6 +73,13 @@ class SpeechEngine final : public Engine {
 public:
 	~SpeechEngine() override
 	{
+		// speech.dll is delay-loaded, and Load() returns before loading it when
+		// whisper.dll is already in the process or the DLL is missing. Calling the
+		// free functions then would make the delay-load helper look for speech.dll
+		// next to TVTest.exe, fail and raise 0xC06D007E, which takes TVTest down.
+		// Nothing was allocated without the DLL, so there is nothing to free.
+		if (!GetModuleHandleW(L"speech.dll"))
+			return;
 		speech_detection_free(m_Detection);
 		speech_detection_free(m_StrictDetection);
 		speech_request_free(m_Regions);
