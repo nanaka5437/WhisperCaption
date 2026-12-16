@@ -1,4 +1,6 @@
-"""Run with python tests/translation.py build [--failure] [--both] [--gemma] [--launch] after a model-enabled build.
+"""Run with python tests/translation.py build [--failure] [--both] [--gemma | --plamo] [--launch] after a model-enabled build.
+
+--gemma writes TranslateGemma=1 as earlier versions did, which still means TranslationFormat=translategemma.
 
 Use --cancel --gemma alone to switch translation off during a slow request.
 
@@ -21,6 +23,7 @@ from pathlib import Path
 failure = "--failure" in sys.argv
 both = "--both" in sys.argv
 gemma = "--gemma" in sys.argv
+plamo = "--plamo" in sys.argv
 launch = "--launch" in sys.argv
 cancel = "--cancel" in sys.argv
 LOG = "WHISPERCAPTION_MOCK_LOG"
@@ -51,6 +54,9 @@ def handler(record, started=0.0):
             text = body["messages"][-1]["content"]
             if gemma:
                 assert body["chat_template_kwargs"] == {"source_lang_code": "en", "target_lang_code": "ja"}
+                assert "Translate the following" not in text
+            elif plamo:
+                assert body["chat_template_kwargs"] == {"source_lang": "en", "target_lang": "ja"}
                 assert "Translate the following" not in text
             else:
                 assert "into ja" in text and "chat_template_kwargs" not in body
@@ -103,7 +109,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         work = Path(tmp)
         shutil.copytree(build / "Plugins", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.bin"))
-        settings = (f"[Settings]\nModel={model}\nLanguage=en\nTranslate=1\nTranslateGemma={int(gemma)}\n"
+        format = "TranslationFormat=plamo\n" if plamo else f"TranslateGemma={int(gemma)}\n"
+        settings = (f"[Settings]\nModel={model}\nLanguage=en\nTranslate=1\n{format}"
                     f"TranslationModel=mock\nShowOriginal={int(both)}\n")
         env = dict(os.environ)
         server = None
@@ -111,7 +118,7 @@ def main():
             port = free_port()
             log = work / "mock.log"
             env[LOG] = str(log)
-            flags = " ".join(flag for flag in ("--failure", "--both", "--gemma") if flag in sys.argv)
+            flags = " ".join(flag for flag in ("--failure", "--both", "--gemma", "--plamo") if flag in sys.argv)
             # The script path is quoted in ServerArgs, as a user would quote a path with spaces.
             settings += (f"TranslationPort={port}\nTranslationServer={sys.executable}\n"
                          f"TranslationServerModel={model}\n"

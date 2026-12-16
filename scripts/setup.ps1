@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-WhisperCaption のモデル (Whisper または Parakeet) と、ローカル翻訳用の llama-server・TranslateGemma をダウンロードして設定します。
+WhisperCaption のモデル (Whisper または Parakeet) と、ローカル翻訳用の llama-server・翻訳モデルをダウンロードして設定します。
 
 .DESCRIPTION
 TVTest の Plugins フォルダーを指定して実行します。TVTest は終了しておいてください。
@@ -9,7 +9,9 @@ TVTest の Plugins フォルダーを指定して実行します。TVTest は終
 - -Parakeet を付けると、Whisper の代わりに Parakeet (日本語専用) のモデルと Silero VAD のモデルを
   Plugins\WhisperCaption\ に置き、Parakeet を使う設定を ini に書きます。
 - -Translation を付けると、llama.cpp の llama-server を Plugins\WhisperCaption\llama-server\ に、
-  TranslateGemma 4B (Q4_K_M) を Plugins\WhisperCaption\ に置き、翻訳と自動起動の設定を ini に書きます。
+  翻訳モデルを Plugins\WhisperCaption\ に置き、翻訳と自動起動の設定を ini に書きます。翻訳モデルは
+  -TranslationModel で選びます: translategemma (TranslateGemma 4B Q4_K_M、既定) か
+  plamo (PLaMo 3 Translate 0.8B Q4_K_M。小さく、CPU だけでも速い)。
 - -Build を付けると、ビルドした build\Plugins の中身 (WhisperCaption.tvtp と DLL、speech\ フォルダー) もコピーします。
 
 ダウンロードしたファイルは、スクリプトに書いた SHA-256 と照合します。ハッシュが合うファイルが
@@ -33,8 +35,11 @@ param(
     [string]$Model = 'large-v3-turbo-q5_0',
     # Whisper の代わりに Parakeet (日本語専用) を使う。-Model は無視する
     [switch]$Parakeet,
-    # llama-server と TranslateGemma も用意し、翻訳を有効にする
+    # llama-server と翻訳モデルも用意し、翻訳を有効にする
     [switch]$Translation,
+    # 翻訳モデル。plamo は PLaMo Community License (商用利用には条件あり)
+    [ValidateSet('translategemma', 'plamo')]
+    [string]$TranslationModel = 'translategemma',
     # llama-server の種類。auto は NVIDIA のドライバーから CUDA 13.5 / 12.4 を選び、それ以外は Vulkan
     [ValidateSet('auto', 'cuda-13.5', 'cuda-12.4', 'vulkan', 'cpu')]
     [string]$Backend = 'auto',
@@ -76,10 +81,19 @@ $LlamaPackages = @{
     'cpu'       = @(
         @{ Name = "llama-$LlamaBuild-bin-win-cpu-x64.zip"; Hash = '5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef' })
 }
-$Gemma = @{
-    Name = 'translategemma-4b-it-Q4_K_M.gguf'
-    Url  = 'https://huggingface.co/bullerwins/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it-Q4_K_M.gguf'
-    Hash = '7f7357c14abd9da4eb200b38b05da502cd6e10d7e1d403fbc9f78c19f3209b72'
+$TranslationModels = @{
+    'translategemma' = @{
+        Label = 'TranslateGemma'
+        Name  = 'translategemma-4b-it-Q4_K_M.gguf'
+        Url   = 'https://huggingface.co/bullerwins/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it-Q4_K_M.gguf'
+        Hash  = '7f7357c14abd9da4eb200b38b05da502cd6e10d7e1d403fbc9f78c19f3209b72'
+    }
+    'plamo' = @{
+        Label = 'PLaMo 3 Translate'
+        Name  = 'plamo-3-translate-0.8b-Q4_K_M.gguf'
+        Url   = 'https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/437115d67f543bcf630eac1cdc0735f8cdee4b2e/plamo-3-translate-0.8b-Q4_K_M.gguf'
+        Hash  = '70891ec70dc7ab4205745a38307867c2881b99239f20327927633abfe4bc9ec6'
+    }
 }
 
 function Test-Hash([string]$Path, [string]$Hash) {
@@ -134,10 +148,12 @@ function Set-IniValues([string]$Ini, [System.Collections.Specialized.OrderedDict
         [IO.File]::WriteAllText($Ini, "[Settings]`r`n", [Text.UnicodeEncoding]::new($false, $true))
     }
     foreach ($key in $Values.Keys) {
-        if (-not [WhisperCaptionSetup.Profile]::WritePrivateProfileString('Settings', $key, $Values[$key], $Ini)) {
+        # $null deletes the key. PowerShell would pass it as "", which writes an empty value.
+        $value = if ($null -eq $Values[$key]) { [NullString]::Value } else { $Values[$key] }
+        if (-not [WhisperCaptionSetup.Profile]::WritePrivateProfileString('Settings', $key, $value, $Ini)) {
             throw "ini に書き込めませんでした: $Ini"
         }
-        Write-Host "  $key=$($Values[$key])"
+        if ($null -eq $Values[$key]) { Write-Host "  $key (削除)" } else { Write-Host "  $key=$($Values[$key])" }
     }
 }
 
@@ -232,12 +248,14 @@ if ($Translation) {
         Write-Host "  展開しました: $server"
     }
 
-    Write-Host "TranslateGemma"
-    $gguf = Join-Path $folder $Gemma.Name
-    Get-Verified $Gemma.Url $gguf $Gemma.Hash
+    $translator = $TranslationModels[$TranslationModel]
+    Write-Host $translator.Label
+    $gguf = Join-Path $folder $translator.Name
+    Get-Verified $translator.Url $gguf $translator.Hash
 
     $settings['Translate'] = '1'
-    $settings['TranslateGemma'] = '1'
+    $settings['TranslationFormat'] = $TranslationModel
+    $settings['TranslateGemma'] = $null # Replaced by TranslationFormat
     $settings['TranslationServer'] = Join-Path $server 'llama-server.exe'
     $settings['TranslationServerModel'] = $gguf
 }

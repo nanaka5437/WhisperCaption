@@ -311,7 +311,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 
 	AbortState abort{&m_Stop, &m_Generation, 0, &m_Epoch, 0};
 	Engine::Context context;
-	context.Language = settings.Translation.TranslateGemma;
+	// The translation models for translation alone are told the source language.
+	context.Language = settings.Translation.Format != TranslationFormat::Generic;
 	context.Abort = Abort;
 	context.AbortData = &abort;
 
