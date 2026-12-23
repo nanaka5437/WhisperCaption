@@ -1,5 +1,6 @@
 # Checks that loading the plugin creates WhisperCaption.ini with the defaults
-# when there is none, and that it never overwrites an existing file.
+# when there is none, that it leaves an existing file as it is, and that it
+# converts one with non-ASCII text to UTF-16.
 # Called by ctest; see CMakeLists.txt for the arguments.
 
 foreach(var HOST PLUGINS_DIR WORK_DIR)
@@ -47,4 +48,20 @@ run_host()
 file(SHA256 "${ini}" after)
 if(NOT before STREQUAL after)
     message(FATAL_ERROR "An existing WhisperCaption.ini was modified")
+endif()
+
+# 3. A UTF-8 ini with non-ASCII text is converted to UTF-16 with a BOM.
+file(WRITE "${ini}" "[Settings]\nModel=日本語.bin\nLanguage=en\n")
+run_host()
+file(READ "${ini}" content HEX)
+# file(WRITE) writes \n as CRLF. BOM, "[Settings]\r\nModel=", 日本語, ".bin\r\nLanguage=en\r\n"
+string(CONCAT expected "fffe"
+    "5b00530065007400740069006e00670073005d000d000a00" "4d006f00640065006c003d00"
+    "e5652c679e8a" "2e00620069006e000d000a00"
+    "4c0061006e00670075006100670065003d0065006e000d000a00")
+if(NOT content STREQUAL expected)
+    message(FATAL_ERROR "The UTF-8 ini was not converted (${content})")
+endif()
+if(EXISTS "${ini}.tmp")
+    message(FATAL_ERROR "The conversion left a temporary file behind")
 endif()
