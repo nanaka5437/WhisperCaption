@@ -62,10 +62,15 @@ jobs:
       - name: ctest
         run: ctest --test-dir build --output-on-failure
 
+      - name: Setup script tests
+        shell: pwsh
+        run: pwsh -File tests/setup.ps1
+
       - name: Translation tests
         shell: pwsh
         run: |
           $patterns = @(@(), @('--both'), @('--failure'), @('--gemma', '--both'), @('--plamo'),
+                        @('--cancel', '--gemma'),
                         @('--launch'), @('--launch', '--failure'), @('--launch', '--gemma', '--both'), @('--launch', '--plamo'))
           $failed = @()
           foreach ($flags in $patterns) {
