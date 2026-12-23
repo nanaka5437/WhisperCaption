@@ -64,9 +64,7 @@ function Get-Verified($Url, $Path, $Hash) {
 
     # 5. The model is a file name, or a full path when the ini has another Directory.
     $ini = Join-Path $root 'WhisperCaption.ini'
-    if ([IO.File]::ReadAllText($ini) -notmatch '(?m)^Model=ggml-small\.bin\r?$') {
-        & ([scriptblock]::Create($setup)) -Plugins $root -Model small
-    }
+    & ([scriptblock]::Create($setup)) -Plugins $root -Model small
     if ([IO.File]::ReadAllText($ini) -notmatch '(?m)^Model=ggml-small\.bin\r?$') { throw 'Model is not a file name' }
     [IO.File]::WriteAllText($ini, "[Settings]`r`nDirectory=$root\models`r`n", [Text.Encoding]::Unicode)
     & ([scriptblock]::Create($setup)) -Plugins $root -Model small
