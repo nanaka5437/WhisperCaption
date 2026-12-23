@@ -453,8 +453,8 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 			*path = JoinPath(s.Directory, *path);
 	s.Language.clear();
 	for (wchar_t c : Language) { // Language codes are ASCII ("ja", "en", "auto").
-		if (c < 0x80)
-			s.Language += static_cast<char>(c);
+		if (c < 0x80) // whisper.cpp knows them in lower case only.
+			s.Language += static_cast<char>(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
 	}
 	const int cores = static_cast<int>(std::thread::hardware_concurrency());
 	s.Threads = Threads ? Threads : std::clamp(cores / 2, 1, 8);
