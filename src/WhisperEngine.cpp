@@ -41,7 +41,24 @@ void Log(ggml_log_level level, const char *text, void *)
 // while the folders are added; ggml then gets the modules already loaded.
 bool LoadWhisper(const std::wstring &directory)
 {
-	std::vector<DLL_DIRECTORY_COOKIE> cookies;
+	struct DllDirGuard {
+		std::vector<DLL_DIRECTORY_COOKIE> Cookies;
+		~DllDirGuard()
+		{
+			for (auto cookie : Cookies)
+				RemoveDllDirectory(cookie);
+		}
+	} dirs;
+	struct ErrorModeGuard {
+		DWORD Old = 0;
+		BOOL Restored = FALSE;
+		explicit ErrorModeGuard(DWORD mode) { Restored = SetThreadErrorMode(mode, &Old); }
+		~ErrorModeGuard()
+		{
+			if (Restored)
+				SetThreadErrorMode(Old, nullptr);
+		}
+	};
 	auto add = [&](std::wstring dir) {
 		for (auto sub : {L"\\bin", L"\\bin\\x64"}) {
 			const auto bin = dir + sub;
@@ -49,39 +66,38 @@ bool LoadWhisper(const std::wstring &directory)
 			if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
 				continue;
 			if (auto cookie = AddDllDirectory(bin.c_str()))
-				cookies.push_back(cookie);
+				dirs.Cookies.push_back(cookie);
 		}
 	};
 	if (auto env = GetEnvironmentStringsW()) {
 		for (auto p = env; *p; p += wcslen(p) + 1) {
 			const std::wstring entry(p);
 			const auto eq = entry.find(L'=');
-			if (eq != std::wstring::npos && entry.rfind(L"CUDA_PATH", 0) == 0)
+			if (eq != std::wstring::npos && eq >= 9 && _wcsnicmp(entry.c_str(), L"CUDA_PATH", 9) == 0)
 				add(entry.substr(eq + 1));
 		}
 		FreeEnvironmentStringsW(env);
 	}
 	constexpr DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
-	DWORD mode = 0;
-	SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode); // No dialog for a missing CUDA DLL
+	ErrorModeGuard errorMode(SEM_FAILCRITICALERRORS); // No dialog for a missing CUDA DLL
 	bool ok = LoadLibraryExW((directory + L"\\whisper.dll").c_str(), nullptr, flags) != nullptr;
 	WIN32_FIND_DATAW found;
 	HANDLE find = ok ? FindFirstFileW((directory + L"\\ggml-*.dll").c_str(), &found) : INVALID_HANDLE_VALUE;
 	if (find != INVALID_HANDLE_VALUE) {
 		do {
 			const std::wstring name(found.cFileName);
-			if (name != L"ggml-base.dll") // Loaded with whisper.dll
+			if (_wcsicmp(name.c_str(), L"ggml-base.dll") != 0) // Loaded with whisper.dll
 				LoadLibraryExW((directory + L"\\" + name).c_str(), nullptr, flags); // A failure is skipped.
 		} while (FindNextFileW(find, &found));
 		FindClose(find);
 	}
-	for (auto cookie : cookies)
+	for (auto cookie : dirs.Cookies)
 		RemoveDllDirectory(cookie);
+	dirs.Cookies.clear();
 	if (ok) {
 		ggml_backend_load_all_from_path(Narrow(directory).c_str()); // UTF-8
 		ok = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) != nullptr;
 	}
-	SetThreadErrorMode(mode, nullptr);
 	return ok;
 }
 
@@ -163,7 +179,11 @@ public:
 		m_Window.insert(m_Window.end(), audio, audio + count);
 		Output output;
 
-		// Skip inference when the whole window is silent.
+		// Skip inference when the window is empty or silent.
+		if (m_Window.empty()) {
+			output.Kind = Output::Silence;
+			return output;
+		}
 		const float level = Rms(m_Window.data(), m_Window.data() + m_Window.size());
 		if (level < m_Settings.SilenceLevel) {
 			KeepTail(KeepSamples);
@@ -205,14 +225,17 @@ public:
 		for (int i = 0; i < segments; ++i) {
 			if (whisper_full_get_segment_no_speech_prob(m_Context, i) > m_Params.no_speech_thold)
 				continue;
-			auto segment = Trim(Widen(whisper_full_get_segment_text(m_Context, i)));
+			const char *raw = whisper_full_get_segment_text(m_Context, i);
+			if (!raw)
+				continue;
+			auto segment = Trim(Widen(raw));
 			if (segment.empty())
 				continue;
 			// Timestamps are in 10 ms units.
-			const long long t0 = m_Start + whisper_full_get_segment_t0(m_Context, i) * SampleRate / 100;
+			const long long t0 = std::max(0LL, m_Start + whisper_full_get_segment_t0(m_Context, i) * SampleRate / 100);
 			if (cues.empty())
 				firstOffset = t0 - m_Start;
-			const long long t1 = m_Start + whisper_full_get_segment_t1(m_Context, i) * SampleRate / 100;
+			const long long t1 = std::max(t0, m_Start + whisper_full_get_segment_t1(m_Context, i) * SampleRate / 100);
 			text += segment;
 			// A Whisper segment may end mid-sentence. Translate the whole phrase
 			// with the first start time and the final end time.
@@ -221,10 +244,10 @@ public:
 				if (previous.Text.back() < 128 && segment.front() < 128)
 					previous.Text += L' ';
 				previous.Text += segment;
-				previous.End = std::max(t0, t1);
+				previous.End = std::max({previous.End, t0, t1});
 				continue;
 			}
-			cues.push_back({t0, std::max(t0, t1), std::move(segment)});
+			cues.push_back({t0, t1, std::move(segment)});
 		}
 
 		if (translating && commit && !limit && !cues.empty()

@@ -70,7 +70,7 @@ unsigned long long Now()
 // "H:MM:SS.mmm", the format SaveTranscript() expects.
 std::wstring FormatTime(long long samples)
 {
-	const long long ms = samples * 1000 / SampleRate;
+	const long long ms = std::max(0LL, samples) * 1000 / SampleRate;
 	wchar_t text[32];
 	swprintf_s(text, L"%lld:%02lld:%02lld.%03lld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
 	return text;
@@ -369,6 +369,15 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 			continue;
 
 		std::lock_guard lock(m_Mutex);
+		if (output.Kind == Engine::Output::Error) {
+			if (!m_Stop) {
+				m_Running = false;
+				m_Result.Partial.clear();
+				m_Result.Status = output.Text.empty() ? L"認識エラーのため停止しました" : std::move(output.Text);
+				m_Dirty = true;
+			}
+			return;
+		}
 		if (output.Kind == Engine::Output::Silence) {
 			if (generation == m_Generation && !m_Result.Partial.empty()) {
 				m_Result.Partial.clear();
