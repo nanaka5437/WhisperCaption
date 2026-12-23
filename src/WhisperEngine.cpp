@@ -236,6 +236,8 @@ public:
 			if (cues.empty())
 				firstOffset = t0 - m_Start;
 			const long long t1 = std::max(t0, m_Start + whisper_full_get_segment_t1(m_Context, i) * SampleRate / 100);
+			if (!text.empty() && text.back() < 128 && segment.front() < 128)
+				text += L' ';
 			text += segment;
 			// A Whisper segment may end mid-sentence. Translate the whole phrase
 			// with the first start time and the final end time.
