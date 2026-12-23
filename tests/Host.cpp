@@ -653,13 +653,14 @@ int wmain(int argc, wchar_t **argv)
 	// Changing a recognition setting while there is history asks before
 	// restarting: いいえ keeps the history, はい restarts with none.
 	static bool asked;
-	auto change = [&](int answer) {
-		static int Answer;
+	auto change = [&](int answer, int stepChange) {
+		static int Answer, StepChange;
 		Answer = answer;
+		StepChange = stepChange;
 		asked = false;
 		Script = [](HWND dialog) {
 			wchar_t step[16];
-			swprintf_s(step, L"%d", GetDlgItemInt(dialog, IDC_STEP, nullptr, FALSE) + 100);
+			swprintf_s(step, L"%d", GetDlgItemInt(dialog, IDC_STEP, nullptr, FALSE) + StepChange);
 			SetDlgItemTextW(dialog, IDC_STEP, step);
 			Script = [](HWND message) {
 				CHECK(Dialog->pszTemplate == MAKEINTRESOURCEW(IDD_MESSAGE));
@@ -673,9 +674,10 @@ int wmain(int argc, wchar_t **argv)
 		CHECK(asked);
 		Pump(200);
 	};
-	change(IDCANCEL);
+	change(IDCANCEL, 100);
+	change(IDCANCEL, 0); // The declined change still waits, so OK alone asks again.
 	CHECK(Text(panel.hwndItem, 102) == after && isRecognizing());
-	change(IDOK);
+	change(IDOK, 100);
 	CHECK(Text(panel.hwndItem, 102).empty());
 	for (int i = 0; i < 600 && !isRecognizing(); ++i)
 		Pump(100);

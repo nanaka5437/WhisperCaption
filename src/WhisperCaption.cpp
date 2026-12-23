@@ -109,6 +109,7 @@ class WhisperCaption final : public TVTest::CTVTestPlugin {
 	bool m_Enabled = false, m_Show = true, m_Paused = false;
 	RecognizerSettings m_Settings;
 	PluginSettings m_Stored;  // As in the ini
+	PluginSettings m_Running; // What the recognition was started with
 	std::wstring m_Ini, m_DefaultDirectory;
 	ULONGLONG m_Expires = 0;
 	int m_FontSize = 0;
@@ -207,14 +208,16 @@ private:
 			ShowMessage(info.hwndOwner, L"設定を保存できませんでした。\n" + m_Ini, false);
 		// Switching the translation alone does not need a restart.
 		auto compared = dialog.Settings;
-		compared.Translation.Enabled = m_Stored.Translation.Enabled;
-		const bool restart = m_Enabled && !compared.SameRecognition(m_Stored);
+		compared.Translation.Enabled = m_Running.Translation.Enabled;
+		// Not with m_Stored: it has changes that were declined and still wait.
+		const bool restart = m_Enabled && !compared.SameRecognition(m_Running);
 		m_Stored = dialog.Settings;
 		if (restart) {
 			if (m_Text.Cues.empty() || ShowMessage(info.hwndOwner,
 					L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
 					L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。", true)) {
 				m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+				m_Running = m_Stored;
 				Restart();
 			}
 			// On "No", defer all changes (including translation) until the next Enable().
@@ -319,6 +322,7 @@ private:
 	bool Enable()
 	{
 		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+		m_Running = m_Stored;
 		if (m_Panel)
 			InvalidateRect(GetDlgItem(m_Panel, Translation), nullptr, FALSE);
 		m_Overlay = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
