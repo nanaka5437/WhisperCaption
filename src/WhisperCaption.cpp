@@ -200,21 +200,27 @@ private:
 		compared.Translation.Enabled = m_Stored.Translation.Enabled;
 		const bool restart = m_Enabled && !compared.SameRecognition(m_Stored);
 		m_Stored = dialog.Settings;
-		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
-		if (restart && (m_Text.Cues.empty() || ShowMessage(info.hwndOwner,
-				L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
-				L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。", true)))
-			Restart();
-		else
+		if (restart) {
+			if (m_Text.Cues.empty() || ShowMessage(info.hwndOwner,
+					L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
+					L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。", true)) {
+				m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+				Restart();
+			}
+			// On "No", defer all changes (including translation) until the next Enable().
+		} else {
+			m_Settings = m_Stored.Resolve(m_DefaultDirectory);
 			ApplyTranslation();
+		}
 		return true;
 	}
 
 	// The 翻訳 check box of the panel. Saved in the ini like the settings dialog.
 	void ToggleTranslation()
 	{
-		m_Stored.Translation.Enabled = !m_Stored.Translation.Enabled;
-		m_Settings.Translation.Enabled = m_Stored.Translation.Enabled;
+		const bool next = !(m_Enabled ? m_Settings.Translation.Enabled : m_Stored.Translation.Enabled);
+		m_Stored.Translation.Enabled = next;
+		m_Settings.Translation.Enabled = next;
 		// A failure (e.g. a read-only Plugins folder) leaves it switched for this session only.
 		if (!m_Ini.empty())
 			m_Stored.Save(m_Ini);
@@ -265,10 +271,12 @@ private:
 		m_Caption.clear();
 		m_Expires = 0;
 		try {
+			m_Client.Start(m_Settings);
 			m_Translating = m_Settings.Translation.Enabled;
 			m_MinimumMs = m_Settings.Translation.MinimumMs;
-			m_Client.Start(m_Settings);
 		} catch (...) {
+			m_Translating = false;
+			m_MinimumMs = 0;
 			m_Text.Status = L"認識を開始できませんでした";
 		}
 		UpdatePauseCommand();
@@ -281,6 +289,8 @@ private:
 			m_pApp->SetAudioCallback(nullptr);
 		m_Enabled = false;
 		m_Paused = false;
+		m_Translating = false;
+		m_MinimumMs = 0;
 		m_Client.Stop();
 		if (m_Overlay)
 			DestroyWindow(m_Overlay);
@@ -298,6 +308,9 @@ private:
 
 	bool Enable()
 	{
+		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+		if (m_Panel)
+			InvalidateRect(GetDlgItem(m_Panel, Translation), nullptr, FALSE);
 		m_Overlay = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
 			WindowClass, nullptr, WS_POPUP, 0, 0, 0, 0, m_pApp->GetAppWindow(), nullptr, g_hinstDLL, this);
 		if (!m_Overlay)
@@ -516,7 +529,7 @@ private:
 			RECT box{x, y, x + size, y + size};
 			fill(box, Shift(m_PanelBack, sign * (pressed ? 25 : 12)));
 			frame(box, border);
-			if (item.CtlID == Overlay ? m_Show : m_Stored.Translation.Enabled) {
+			if (item.CtlID == Overlay ? m_Show : (m_Enabled ? m_Settings.Translation.Enabled : m_Stored.Translation.Enabled)) {
 				HPEN pen = CreatePen(PS_SOLID, std::max(1, size / 7), text);
 				auto old = SelectObject(dc, pen);
 				const POINT check[] = {
