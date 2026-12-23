@@ -218,11 +218,11 @@ TranslationServerArgs=-c 2048 -np 1 -ngl 99 --jinja
 
 ## How it works and caveats
 
-- The 16-bit PCM received from TVTest's SetAudioCallback is mixed down to mono by averaging all channels (with spatial audio, all 24 channels of 22.2ch are received as is). The audio thread only writes into a 10-second buffer and never waits for recognition. When dual mono audio is mixed, select the audio on the TVTest side.
+- The 16-bit PCM received from TVTest's SetAudioCallback is mixed down to mono by averaging all channels (with spatial audio, all 24 channels of 22.2ch are received as is). The audio thread only writes into a 20-second buffer and never waits for recognition. When dual mono audio is mixed, select the audio on the TVTest side.
 - A worker thread applies a low-pass filter, resamples to 16 kHz, and every `StepMs` recognizes a growing audio window with `whisper_full()` (the same method as whisper.cpp's `examples/stream`). The sentence is finalized when the last 0.7 seconds are quiet or `LengthMs` is reached, and the next window starts with the last 0.2 seconds kept.
 - No inference runs when the whole window is below `SilenceLevel`. Segments with a high `no_speech` probability and non-speech tokens are removed. Even so, background music and the like can still produce false output such as 「ご視聴ありがとうございました」 ("Thank you for watching").
 - When changing channels or disabling, a running inference is interrupted with the abort callback.
-- If inference cannot keep up with the audio, audio older than 10 seconds is discarded. If this continues, use a smaller model, the GPU, or a larger `StepMs`.
+- If inference cannot keep up with the audio, audio older than 20 seconds is discarded. If this continues, use a smaller model, the GPU, or a larger `StepMs`.
 - Captions are positioned using TVTest's internal window class name `TVTest Video Container`. If they do not appear with a derived version or a special renderer, check the panel instead.
 
 ## Integration tests
