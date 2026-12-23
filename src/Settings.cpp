@@ -69,6 +69,8 @@ void EnsureUtf16Ini(const std::wstring &path, bool onlyIfNonAscii)
 		wide.resize(chars);
 		for (size_t i = 0; i < chars; ++i)
 			wide[i] = static_cast<wchar_t>((raw[2 + i * 2] << 8) | raw[2 + i * 2 + 1]);
+	} else if (std::find(raw.begin(), raw.end(), BYTE(0)) != raw.end()) {
+		return; // UTF-16 without a BOM, or not text at all
 	} else {
 		size_t offset = 0;
 		bool utf8Bom = false;
@@ -95,17 +97,21 @@ void EnsureUtf16Ini(const std::wstring &path, bool onlyIfNonAscii)
 		}
 	}
 
-	// Rewrite as UTF-16LE with BOM if writable (silently skip if read-only).
-	HANDLE out = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-		nullptr, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	// Write a new file and then replace the ini with it, so that a failure (a full
+	// disk, a read-only ini or folder) leaves the settings as they were.
+	wide.insert(wide.begin(), L'\uFEFF');
+	const auto temporary = path + L".tmp";
+	HANDLE out = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0,
+		nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (out == INVALID_HANDLE_VALUE)
 		return;
-	const wchar_t bom = L'\uFEFF';
+	const DWORD size = static_cast<DWORD>(wide.size() * sizeof(wchar_t));
 	DWORD written = 0;
-	WriteFile(out, &bom, sizeof(bom), &written, nullptr);
-	if (!wide.empty())
-		WriteFile(out, wide.data(), static_cast<DWORD>(wide.size() * sizeof(wchar_t)), &written, nullptr);
+	const bool ok = WriteFile(out, wide.data(), size, &written, nullptr) && written == size
+		&& FlushFileBuffers(out);
 	CloseHandle(out);
+	if (!ok || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		DeleteFileW(temporary.c_str());
 }
 
 std::wstring GetText(HWND dialog, int id)
@@ -365,10 +371,7 @@ void PluginSettings::Load(const std::wstring &ini)
 		const long long parsed = std::wcstoll(raw.c_str(), &end, 10);
 		if (end == raw.c_str())
 			return fallback;
-		while (*end == L' ' || *end == L'\t')
-			++end;
-		if (*end != L'\0')
-			return fallback;
+		// Text after the number is ignored, as GetPrivateProfileInt does ("2000 ; ms").
 		if (errno == ERANGE || parsed > INT_MAX)
 			return INT_MAX;
 		if (parsed < INT_MIN)
