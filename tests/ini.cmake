@@ -51,10 +51,10 @@ if(NOT before STREQUAL after)
 endif()
 
 # 3. A UTF-8 ini with non-ASCII text is converted to UTF-16 with a BOM.
-file(WRITE "${ini}" "[Settings]\r\nModel=日本語.bin\r\nLanguage=en\r\n")
+file(WRITE "${ini}" "[Settings]\nModel=日本語.bin\nLanguage=en\n")
 run_host()
 file(READ "${ini}" content HEX)
-# BOM, "[Settings]\r\nModel=", 日本語, ".bin\r\nLanguage=en\r\n"
+# file(WRITE) writes \n as CRLF. BOM, "[Settings]\r\nModel=", 日本語, ".bin\r\nLanguage=en\r\n"
 string(CONCAT expected "fffe"
     "5b00530065007400740069006e00670073005d000d000a00" "4d006f00640065006c003d00"
     "e5652c679e8a" "2e00620069006e000d000a00"
