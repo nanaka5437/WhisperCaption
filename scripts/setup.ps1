@@ -171,12 +171,15 @@ if ($Build) {
     $source = Join-Path (Resolve-Path -LiteralPath $Build).Path 'Plugins'
     if (-not (Test-Path -LiteralPath (Join-Path $source 'WhisperCaption.tvtp'))) { throw "ビルド結果がありません: $source" }
     Copy-Item -LiteralPath (Join-Path $source 'WhisperCaption.tvtp') -Destination $Plugins -Force
-    Copy-Item -Path (Join-Path $source 'WhisperCaption\*.dll') -Destination $folder -Force
+    Get-ChildItem -LiteralPath (Join-Path $source 'WhisperCaption') -Filter '*.dll' -File |
+        Copy-Item -Destination $folder -Force
     # speech.cpp's DLLs (Parakeet) have a folder of their own: its ggml is not whisper.cpp's.
     $speech = Join-Path $source 'WhisperCaption\speech'
     if (Test-Path -LiteralPath (Join-Path $speech 'speech.dll')) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $folder 'speech') | Out-Null
-        Copy-Item -Path (Join-Path $speech '*.dll') -Destination (Join-Path $folder 'speech') -Force
+        $speechDest = Join-Path $folder 'speech'
+        New-Item -ItemType Directory -Force -Path $speechDest | Out-Null
+        Get-ChildItem -LiteralPath $speech -Filter '*.dll' -File |
+            Copy-Item -Destination $speechDest -Force
     }
 }
 
@@ -233,7 +236,13 @@ if ($Translation) {
             [IO.Directory]::Move($stage, $server)
         } catch {
             # Put the previous installation back and leave nothing half-made behind.
-            if ($moved) { [IO.Directory]::Move($backup, $server) }
+            if ($moved) {
+                try {
+                    [IO.Directory]::Move($backup, $server)
+                } catch {
+                    Write-Warning "旧フォルダーの復元に失敗しました: $backup ($_)"
+                }
+            }
             if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Continue }
             throw
         }
