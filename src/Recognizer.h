@@ -64,6 +64,10 @@ struct RecognizerSettings {
 // The audio callback never waits for it.
 class Recognizer {
 public:
+	Recognizer() = default;
+	~Recognizer();
+	Recognizer(const Recognizer &) = delete;
+	Recognizer &operator=(const Recognizer &) = delete;
 	void Start(const RecognizerSettings &settings);
 	void Reset();
 	void Stop();
@@ -115,6 +119,8 @@ private:
 	std::wstring m_Device;     // " (GPU)" or " (CPU)", shown after 認識中
 	unsigned long long m_PausedAt = 0; // GetTickCount64() when paused
 	long long m_Skipped = 0;   // 16 kHz samples paused, not yet added to the session time
+	long long m_DroppedRemainder = 0; // Remainder 48 kHz samples (< 3) from overflow drops
+	std::atomic<long long> m_ContentionDropped{0}; // 48 kHz frames dropped due to mutex contention
 	unsigned long long m_PushedAt = 0; // FILETIME (UTC) when the last buffered sample arrived
 	bool m_Dirty = false;
 	Transcript m_Result;

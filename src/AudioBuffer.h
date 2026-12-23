@@ -22,6 +22,8 @@ public:
 
 	void Push(short sample)
 	{
+		if (m_Data.empty())
+			return;
 		m_Data[(m_Head + m_Count) % m_Data.size()] = sample;
 		if (m_Count == m_Data.size()) {
 			m_Head = (m_Head + 1) % m_Data.size();
@@ -33,6 +35,10 @@ public:
 
 	void Read(std::vector<short> &input)
 	{
+		if (m_Data.empty()) {
+			input.clear();
+			return;
+		}
 		input.resize(m_Count - m_Count % 3);
 		for (auto &sample : input) {
 			sample = m_Data[m_Head];

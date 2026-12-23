@@ -85,8 +85,14 @@ struct AbortState {
 };
 }
 
+Recognizer::~Recognizer()
+{
+	Stop();
+}
+
 void Recognizer::Start(const RecognizerSettings &settings)
 {
+	Stop();
 	{
 		// Under the lock: the settings dialog restarts while audio arrives.
 		std::lock_guard lock(m_Mutex);
@@ -169,6 +175,8 @@ void Recognizer::Reset()
 	m_Pending.clear();
 	m_TranslationStatus.clear();
 	m_Buffer.Clear();
+	m_ContentionDropped.store(0, std::memory_order_relaxed);
+	m_DroppedRemainder = 0;
 	m_Skipped = 0;
 	m_PausedAt = GetTickCount64(); // A new session starts now, even while paused.
 	auto status = std::move(m_Result.Status);
@@ -191,6 +199,10 @@ void Recognizer::Stop()
 		m_Translator.join();
 	if (m_Worker.joinable())
 		m_Worker.join();
+	std::lock_guard lock(m_Mutex);
+	m_Translating = false;
+	m_TranslatorStop = false;
+	m_Running = false;
 }
 
 void Recognizer::SetPaused(bool paused)
@@ -201,8 +213,13 @@ void Recognizer::SetPaused(bool paused)
 	m_Paused = paused;
 	if (paused) {
 		m_PausedAt = GetTickCount64();
-		m_Skipped += (m_Buffer.Dropped() + static_cast<long long>(m_Buffer.Size())) / 3;
+		const long long total48k = m_Buffer.Dropped()
+			+ m_ContentionDropped.exchange(0, std::memory_order_relaxed)
+			+ static_cast<long long>(m_Buffer.Size()) + m_DroppedRemainder;
+		m_Skipped += total48k / 3;
+		m_DroppedRemainder = total48k % 3;
 	} else {
+		m_ContentionDropped.store(0, std::memory_order_relaxed);
 		m_Skipped += static_cast<long long>(GetTickCount64() - m_PausedAt) * SampleRate / 1000;
 	}
 	++m_Epoch;
@@ -221,9 +238,16 @@ void Recognizer::SetPaused(bool paused)
 
 void Recognizer::Push(const short *data, size_t frames, int channels)
 {
-	std::unique_lock lock(m_Mutex, std::try_to_lock);
 	// With spatial audio TVTest does not downmix, so 22.2ch arrives as 24 channels.
-	if (!lock || m_Stop || m_Paused || channels < 1 || channels > 32)
+	if (channels < 1 || channels > 32)
+		return;
+	std::unique_lock lock(m_Mutex, std::try_to_lock);
+	if (!lock) {
+		if (!m_Stop.load(std::memory_order_relaxed))
+			m_ContentionDropped.fetch_add(static_cast<long long>(frames), std::memory_order_relaxed);
+		return;
+	}
+	if (m_Stop || m_Paused)
 		return;
 	for (size_t i = 0; i < frames; ++i) {
 		int sum = 0;
@@ -344,9 +368,13 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 				engine.Restart(position);
 				continue;
 			}
-			if (m_Buffer.Dropped()) {
+			const long long dropped48k = m_Buffer.Dropped()
+				+ m_ContentionDropped.exchange(0, std::memory_order_relaxed);
+			if (dropped48k > 0) {
 				// A gap breaks both the filter history and the recognition.
-				position += m_Buffer.Dropped() / 3;
+				const long long total48k = dropped48k + m_DroppedRemainder;
+				position += total48k / 3;
+				m_DroppedRemainder = total48k % 3;
 				engine.Restart(position);
 				filter = Decimator();
 				m_Result.Partial.clear();
@@ -370,7 +398,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 
 		std::lock_guard lock(m_Mutex);
 		if (output.Kind == Engine::Output::Silence) {
-			if (generation == m_Generation && !m_Result.Partial.empty()) {
+			if (generation == m_Generation && epoch == m_Epoch && !m_Result.Partial.empty()) {
 				m_Result.Partial.clear();
 				m_Dirty = true;
 			}
