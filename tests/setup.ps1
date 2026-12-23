@@ -61,6 +61,16 @@ function Get-Verified($Url, $Path, $Hash) {
     $backups = Get-Leftovers 'llama-server-backup-*'
     if ($backups.Count -ne 1 -or !(Test-Path "$($backups[0].FullName)\llama-server.exe") -or
         (Test-Path "$($backups[0].FullName)\custom.txt")) { throw 'Older backup kept' }
+
+    # 5. The model is a file name, or a full path when the ini has another Directory.
+    $ini = Join-Path $root 'WhisperCaption.ini'
+    if ([IO.File]::ReadAllText($ini) -notmatch '(?m)^Model=ggml-small\.bin\r?$') {
+        & ([scriptblock]::Create($setup)) -Plugins $root -Model small
+    }
+    if ([IO.File]::ReadAllText($ini) -notmatch '(?m)^Model=ggml-small\.bin\r?$') { throw 'Model is not a file name' }
+    [IO.File]::WriteAllText($ini, "[Settings]`r`nDirectory=$root\models`r`n", [Text.Encoding]::Unicode)
+    & ([scriptblock]::Create($setup)) -Plugins $root -Model small
+    if (-not [IO.File]::ReadAllText($ini).Contains("Model=$folder\ggml-small.bin")) { throw 'Model is not found from Directory' }
     Write-Host 'PASS'
 } finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

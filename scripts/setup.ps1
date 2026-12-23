@@ -141,6 +141,8 @@ function Select-Backend {
 Add-Type -Namespace WhisperCaptionSetup -Name Profile -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern bool WritePrivateProfileString(string section, string key, string value, string file);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+public static extern uint GetPrivateProfileString(string section, string key, string fallback, System.Text.StringBuilder value, uint size, string file);
 '@
 function Set-IniValues([string]$Ini, [System.Collections.Specialized.OrderedDictionary]$Values) {
     if (-not (Test-Path -LiteralPath $Ini)) {
@@ -267,6 +269,15 @@ if ($Translation) {
     $settings['TranslateGemma'] = $null # Replaced by TranslationFormat
     $settings['TranslationServer'] = Join-Path $server 'llama-server.exe'
     $settings['TranslationServerModel'] = $gguf
+}
+
+# The plugin looks for a relative Model in Directory, when the ini has one. The models are in $folder.
+$directory = [Text.StringBuilder]::new(1024)
+[void][WhisperCaptionSetup.Profile]::GetPrivateProfileString('Settings', 'Directory', '', $directory, 1024, $ini)
+if ($directory.Length -and $directory.ToString().TrimEnd('\') -ne $folder) {
+    foreach ($key in 'Model', 'VadModel') {
+        if ($settings.Contains($key)) { $settings[$key] = Join-Path $folder $settings[$key] }
+    }
 }
 
 Write-Host "設定を書き込みます: $ini"
