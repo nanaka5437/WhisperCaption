@@ -34,10 +34,11 @@ set(ini_utf8 "${WORK_DIR}/WhisperCaption.ini.utf8")
 file(WRITE "${ini_utf8}"
     "[Settings]\r\nModel=${model_native}\r\nLanguage=${LANGUAGE}\r\nGpu=${GPU}\r\n${vad_line}")
 # Write WhisperCaption.ini as UTF-16LE with BOM so non-ASCII model paths survive GetPrivateProfileStringW.
+# The paths go through the environment: powershell -Command does not fill $args.
 execute_process(
-    COMMAND powershell -NoProfile -NonInteractive -Command
-        "$text = [IO.File]::ReadAllText($args[0], [Text.UTF8Encoding]::new($false)); [IO.File]::WriteAllText($args[1], $text, [Text.UnicodeEncoding]::new($false, $true))"
-        "${ini_utf8}" "${WORK_DIR}/WhisperCaption.ini"
+    COMMAND ${CMAKE_COMMAND} -E env "INI_FROM=${ini_utf8}" "INI_TO=${WORK_DIR}/WhisperCaption.ini"
+        powershell -NoProfile -NonInteractive -Command
+        "$ErrorActionPreference = 'Stop'; [IO.File]::WriteAllText($env:INI_TO, [IO.File]::ReadAllText($env:INI_FROM), [Text.Encoding]::Unicode)"
     RESULT_VARIABLE ini_result
 )
 file(REMOVE "${ini_utf8}")
