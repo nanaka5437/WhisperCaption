@@ -532,7 +532,12 @@ int wmain(int argc, wchar_t **argv)
 	if (mock) {
 		if (cancel) {
 			auto translating = [&] { return Text(panel.hwndItem, 101).find(L"翻訳中") != std::wstring::npos; };
-			feed(stereo);
+			// Cancel the first request at once: a small model commits a caption long
+			// before the speech ends, and the mock server answers after 4 seconds.
+			for (size_t pos = 0; pos < stereo.size() && !translating(); pos += packet) {
+				std::vector<short> part(stereo.begin() + pos, stereo.begin() + min(pos + packet, stereo.size()));
+				feed(part);
+			}
 			for (int i = 0; i < 20 && !translating(); ++i)
 				feed(silence);
 			CHECK(translating());
