@@ -132,6 +132,12 @@ public:
 			status(L"モデルがありません: " + settings.Model);
 			return false;
 		}
+		// whisper.cpp only logs an unknown code, and then recognizes with a wrong prompt.
+		const auto &language = m_Settings.Language;
+		if (!language.empty() && language != "auto" && whisper_lang_id(language.c_str()) < 0) {
+			status(L"言語コードが正しくありません: " + Widen(language.c_str()) + L"（日本語は ja、英語は en、自動判定は auto）");
+			return false;
+		}
 		status(L"モデル読み込み中");
 		whisper_log_set(Log, nullptr);
 		auto params = whisper_context_default_params();
