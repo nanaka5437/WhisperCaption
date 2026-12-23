@@ -168,9 +168,9 @@ In TVTest's settings, select WhisperCaption under 「プラグイン」 (Plugins
 
 If you change recognition settings while recognizing, recognition restarts at once with the new settings (you are asked to confirm if there is history). If you change the folder, the model is loaded from the new folder, but DLLs such as whisper.dll that are already loaded stay in use until TVTest is restarted.
 
-Settings are saved in `Plugins\WhisperCaption.ini`, next to the plugin. If the ini does not exist when TVTest loads the plugin, a file with the defaults and comments below is created. An existing ini is not changed. If you edit the ini by hand, restart TVTest. Every key is optional; omitted keys use their defaults.
+Settings are saved in `Plugins\WhisperCaption.ini`, next to the plugin. If the ini does not exist when TVTest loads the plugin, a file with the defaults and comments below is created. An existing ini is not changed, except that one with non-ASCII text in another encoding is converted to UTF-16. If you edit the ini by hand, restart TVTest. Every key is optional; omitted keys use their defaults.
 
-The ini is created in UTF-16 (with BOM), so paths that contain Japanese can be written. If you create it yourself, save it as UTF-16 too (a file without a BOM is read as Shift_JIS). If the Plugins folder is not writable, the ini is not created and the plugin runs with the defaults.
+The ini is created in UTF-16 (with BOM), so paths that contain Japanese can be written. If you create it yourself, UTF-16 with BOM is best; UTF-8 and Shift_JIS files are converted to it when the plugin loads. If the Plugins folder is not writable, the ini is not created and the plugin runs with the defaults.
 
 The comments in the ini that the plugin creates are in Japanese; they are translated here.
 
@@ -260,7 +260,7 @@ No tuner is used. Configure with a model to run the tests with ctest.
 
 The following tests run even without a model:
 
-- `creates_default_ini`: the ini is created with the defaults if it does not exist, and an existing ini is not changed
+- `creates_default_ini`: the ini is created with the defaults if it does not exist, an existing ini is not changed, and a UTF-8 ini with Japanese text is converted to UTF-16
 - `settings_dialog`: the settings dialog shows the defaults and the list of models, rejects out-of-range values, saves to the ini, and handles Cancel and 「既定値に戻す」 (Restore defaults)
 
 ```bat

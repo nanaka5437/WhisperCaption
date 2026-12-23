@@ -142,9 +142,12 @@ public:
 		if (speech_model_get_info(m_Model, &info) == SPEECH_OK) {
 			const char *device = speech_model_info_device(info);
 			for (size_t i = 0; device && i < speech_device_count(); ++i) {
+				const char *name = speech_device_name(i);
 				speech_device_kind kind;
-				if (!_stricmp(speech_device_name(i), device) && speech_device_get_kind(i, &kind) == SPEECH_OK)
+				if (name && !_stricmp(name, device) && speech_device_get_kind(i, &kind) == SPEECH_OK) {
 					m_Gpu = kind != SPEECH_DEVICE_CPU;
+					break;
+				}
 			}
 			// A Parakeet model recognizes one language and does not say which it heard.
 			if (speech_model_info_language_count(info) == 1)
@@ -154,7 +157,7 @@ public:
 
 		// The detection's options, as speech.cpp's own --vad sets them (OpenAI's
 		// server_vad), and LengthMs for the longest region.
-		speech_option timestamps, threshold, pad, silence, longest;
+		speech_option timestamps{}, threshold{}, pad{}, silence{}, longest{};
 		ok = speech_option_from_name("timestamps", &timestamps) == SPEECH_OK
 			&& speech_option_from_name("threshold", &threshold) == SPEECH_OK
 			&& speech_option_from_name("speech_pad_ms", &pad) == SPEECH_OK
@@ -190,13 +193,19 @@ public:
 	Output Process(const float *audio, size_t count, const Context &context) override
 	{
 		Output output;
-		if (!m_Detection)
+		if (!m_Detection || !m_StrictDetection) {
+			output.Kind = Output::Error;
+			output.Text = L"VAD が開始されていません";
 			return output;
+		}
 		m_Audio.insert(m_Audio.end(), audio, audio + count);
 		if (speech_detection_push(m_Detection, audio, count) != SPEECH_OK
 				|| speech_detection_push(m_StrictDetection, audio, count) != SPEECH_OK) {
 			// A detection that failed takes no more audio: start another one.
-			Start(m_AudioStart + static_cast<long long>(m_Audio.size()));
+			if (!Start(m_AudioStart + static_cast<long long>(m_Audio.size()))) {
+				output.Kind = Output::Error;
+				output.Text = L"VAD を再開始できませんでした: " + LastError();
+			}
 			return output;
 		}
 
@@ -244,8 +253,14 @@ private:
 		m_Audio.clear();
 		m_Speech.clear();
 		m_Next = m_NextStrict = 0;
-		return speech_detection_start(m_Regions, SampleRate, &m_Detection) == SPEECH_OK
-			&& speech_detection_start(m_Strict, SampleRate, &m_StrictDetection) == SPEECH_OK;
+		if (speech_detection_start(m_Regions, SampleRate, &m_Detection) != SPEECH_OK
+				|| speech_detection_start(m_Strict, SampleRate, &m_StrictDetection) != SPEECH_OK) {
+			speech_detection_free(m_Detection);
+			speech_detection_free(m_StrictDetection);
+			m_Detection = m_StrictDetection = nullptr;
+			return false;
+		}
+		return true;
 	}
 
 	// The samples from first to last that the second detection finds speech in,
@@ -299,21 +314,27 @@ private:
 		if (result == SPEECH_OK)
 			result = speech_transcribe(request);
 		if (result == SPEECH_OK) {
-			const auto *recognized = speech_request_result(request);
-			// A segment ends where the model ends a sentence.
-			const size_t segments = speech_result_segment_count(recognized);
-			for (size_t i = 0; i < segments; ++i) {
-				double start, end;
-				const char *text = nullptr;
-				if (speech_result_segment(recognized, i, &start, &end, &text) != SPEECH_OK || !text)
-					continue;
-				if (auto sentence = Trim(Widen(text)); Wordy(sentence))
-					cues.push_back({first + Samples(start), first + std::max(Samples(start), Samples(end)), std::move(sentence)});
-			}
-			// No times: the whole region is one caption.
-			if (!segments) {
-				if (auto all = Trim(Widen(speech_result_text(recognized))); Wordy(all))
-					cues.push_back({first, last, std::move(all)});
+			if (const auto *recognized = speech_request_result(request)) {
+				// A segment ends where the model ends a sentence.
+				const size_t segments = speech_result_segment_count(recognized);
+				for (size_t i = 0; i < segments; ++i) {
+					double start = 0, end = 0;
+					const char *text = nullptr;
+					if (speech_result_segment(recognized, i, &start, &end, &text) != SPEECH_OK || !text)
+						continue;
+					if (auto sentence = Trim(Widen(text)); Wordy(sentence)) {
+						const long long cueStart = std::max(0LL, first + Samples(start));
+						const long long cueEnd = std::max(cueStart, first + Samples(end));
+						cues.push_back({cueStart, cueEnd, std::move(sentence)});
+					}
+				}
+				// No times: the whole region is one caption.
+				if (!segments) {
+					if (const char *raw = speech_result_text(recognized)) {
+						if (auto all = Trim(Widen(raw)); Wordy(all))
+							cues.push_back({std::max(0LL, first), std::max(std::max(0LL, first), last), std::move(all)});
+					}
+				}
 			}
 		}
 		speech_request_free(request);

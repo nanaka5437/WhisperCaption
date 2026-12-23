@@ -132,6 +132,9 @@ jobs:
           New-Item -ItemType Directory -Force "$root/Plugins/WhisperCaption" | Out-Null
           Copy-Item build/Plugins/WhisperCaption.tvtp "$root/Plugins/"
           Copy-Item build/Plugins/WhisperCaption/*.dll "$root/Plugins/WhisperCaption/"
+          foreach ($dll in @('whisper.dll', 'ggml.dll', 'ggml-base.dll')) {
+            if (-not (Test-Path "$root/Plugins/WhisperCaption/$dll")) { throw "$dll is missing" }
+          }
           # speech.cpp's DLLs, in a folder of their own: its ggml is not whisper.cpp's.
           New-Item -ItemType Directory -Force "$root/Plugins/WhisperCaption/speech" | Out-Null
           Copy-Item build/Plugins/WhisperCaption/speech/*.dll "$root/Plugins/WhisperCaption/speech/"

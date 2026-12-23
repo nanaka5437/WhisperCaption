@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #include <uxtheme.h>
 #include <algorithm>
+#include <climits>
 #include <fstream>
 #include <iterator>
 #include "Recognizer.h"
@@ -79,9 +80,18 @@ bool SaveTranscript(HWND owner, const Transcript transcript)
 				+ L"\r\n" + (vtt ? EscapeWebVtt(cue.Text) : cue.Text) + L"\r\n\r\n";
 		}
 	}
-	const int length = static_cast<int>(content.size());
-	std::string bytes(WideCharToMultiByte(CP_UTF8, 0, content.data(), length, nullptr, 0, nullptr, nullptr), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, content.data(), length, bytes.data(), static_cast<int>(bytes.size()), nullptr, nullptr);
+	if (content.size() > static_cast<size_t>(INT_MAX))
+		return false;
+	std::string bytes;
+	if (!content.empty()) {
+		const int length = static_cast<int>(content.size());
+		const int needed = WideCharToMultiByte(CP_UTF8, 0, content.data(), length, nullptr, 0, nullptr, nullptr);
+		if (needed <= 0)
+			return false;
+		bytes.resize(static_cast<size_t>(needed));
+		if (WideCharToMultiByte(CP_UTF8, 0, content.data(), length, bytes.data(), needed, nullptr, nullptr) != needed)
+			return false;
+	}
 	std::ofstream output(file, std::ios::binary);
 	output << bytes;
 	output.close();
@@ -200,21 +210,27 @@ private:
 		compared.Translation.Enabled = m_Stored.Translation.Enabled;
 		const bool restart = m_Enabled && !compared.SameRecognition(m_Stored);
 		m_Stored = dialog.Settings;
-		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
-		if (restart && (m_Text.Cues.empty() || ShowMessage(info.hwndOwner,
-				L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
-				L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。", true)))
-			Restart();
-		else
+		if (restart) {
+			if (m_Text.Cues.empty() || ShowMessage(info.hwndOwner,
+					L"設定を反映するため、認識をやり直します。これまでの履歴は消えます。\n\n"
+					L"やり直しますか？「いいえ」の場合は、次にプラグインを有効にしたときに反映されます。", true)) {
+				m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+				Restart();
+			}
+			// On "No", defer all changes (including translation) until the next Enable().
+		} else {
+			m_Settings = m_Stored.Resolve(m_DefaultDirectory);
 			ApplyTranslation();
+		}
 		return true;
 	}
 
 	// The 翻訳 check box of the panel. Saved in the ini like the settings dialog.
 	void ToggleTranslation()
 	{
-		m_Stored.Translation.Enabled = !m_Stored.Translation.Enabled;
-		m_Settings.Translation.Enabled = m_Stored.Translation.Enabled;
+		const bool next = !(m_Enabled ? m_Settings.Translation.Enabled : m_Stored.Translation.Enabled);
+		m_Stored.Translation.Enabled = next;
+		m_Settings.Translation.Enabled = next;
 		// A failure (e.g. a read-only Plugins folder) leaves it switched for this session only.
 		if (!m_Ini.empty())
 			m_Stored.Save(m_Ini);
@@ -265,10 +281,12 @@ private:
 		m_Caption.clear();
 		m_Expires = 0;
 		try {
+			m_Client.Start(m_Settings);
 			m_Translating = m_Settings.Translation.Enabled;
 			m_MinimumMs = m_Settings.Translation.MinimumMs;
-			m_Client.Start(m_Settings);
 		} catch (...) {
+			m_Translating = false;
+			m_MinimumMs = 0;
 			m_Text.Status = L"認識を開始できませんでした";
 		}
 		UpdatePauseCommand();
@@ -281,6 +299,8 @@ private:
 			m_pApp->SetAudioCallback(nullptr);
 		m_Enabled = false;
 		m_Paused = false;
+		m_Translating = false;
+		m_MinimumMs = 0;
 		m_Client.Stop();
 		if (m_Overlay)
 			DestroyWindow(m_Overlay);
@@ -298,6 +318,9 @@ private:
 
 	bool Enable()
 	{
+		m_Settings = m_Stored.Resolve(m_DefaultDirectory);
+		if (m_Panel)
+			InvalidateRect(GetDlgItem(m_Panel, Translation), nullptr, FALSE);
 		m_Overlay = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
 			WindowClass, nullptr, WS_POPUP, 0, 0, 0, 0, m_pApp->GetAppWindow(), nullptr, g_hinstDLL, this);
 		if (!m_Overlay)
@@ -448,6 +471,8 @@ private:
 	void CreatePanel(HWND hwnd)
 	{
 		m_Panel = hwnd;
+		if (m_PanelFont)
+			DeleteObject(m_PanelFont);
 		m_PanelFont = CreateFontW(-MulDiv(10, GetDpiForWindow(hwnd), 72), 0, 0, 0, FW_NORMAL,
 			FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, DEFAULT_QUALITY, 0, L"Yu Gothic UI");
 		auto control = [&](int id, LPCWSTR cls, LPCWSTR label, DWORD style) {
@@ -516,7 +541,7 @@ private:
 			RECT box{x, y, x + size, y + size};
 			fill(box, Shift(m_PanelBack, sign * (pressed ? 25 : 12)));
 			frame(box, border);
-			if (item.CtlID == Overlay ? m_Show : m_Stored.Translation.Enabled) {
+			if (item.CtlID == Overlay ? m_Show : (m_Enabled ? m_Settings.Translation.Enabled : m_Stored.Translation.Enabled)) {
 				HPEN pen = CreatePen(PS_SOLID, std::max(1, size / 7), text);
 				auto old = SelectObject(dc, pen);
 				const POINT check[] = {
@@ -658,7 +683,9 @@ private:
 			ShowWindow(m_Overlay, SW_HIDE);
 			return;
 		}
-		if (!IsWindowVisible(m_Video)) {
+		wchar_t videoClass[128]{};
+		if (!IsWindowVisible(m_Video) || !GetClassNameW(m_Video, videoClass, 128)
+				|| wcscmp(videoClass, L"TVTest Video Container") != 0) {
 			m_Video = nullptr;
 			EnumChildWindows(m_pApp->GetAppWindow(), FindVideo, reinterpret_cast<LPARAM>(&m_Video));
 			if (!m_Video) {
@@ -692,12 +719,13 @@ private:
 		if (m_Translating) {
 			// Joined sentences can span several lines, especially with the source above.
 			RECT area{0, 0, std::max(1, width - 12), 0};
-			HDC dc = GetDC(m_Overlay);
-			auto old = SelectObject(dc, m_Font);
-			DrawTextW(dc, m_Caption.c_str(), -1, &area, CaptionFormat | DT_CALCRECT);
-			SelectObject(dc, old);
-			ReleaseDC(m_Overlay, dc);
-			captionHeight = std::min(height * 5 / 6, std::max(captionHeight, int(area.bottom) + 8));
+			if (HDC dc = GetDC(m_Overlay)) {
+				auto old = SelectObject(dc, m_Font);
+				DrawTextW(dc, m_Caption.c_str(), -1, &area, CaptionFormat | DT_CALCRECT);
+				SelectObject(dc, old);
+				ReleaseDC(m_Overlay, dc);
+				captionHeight = std::min(height * 5 / 6, std::max(captionHeight, int(area.bottom) + 8));
+			}
 		}
 		SetWindowPos(m_Overlay, nullptr, r.left + margin, r.bottom - height / 12 - captionHeight,
 			width, captionHeight, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
@@ -733,13 +761,22 @@ private:
 			DrawTextW(dc, text.c_str(), -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 		};
 		const int width = std::max(1L, (r.right - 12) / std::max(1, m_FontSize));
-		auto tail = [width](const std::wstring &text) {
-			return text.substr(text.size() > size_t(width) ? text.size() - width : 0);
+		auto safeBoundary = [](const std::wstring &text, size_t pos) {
+			if (pos > 0 && pos < text.size()
+					&& text[pos - 1] >= 0xD800 && text[pos - 1] <= 0xDBFF
+					&& text[pos] >= 0xDC00 && text[pos] <= 0xDFFF)
+				++pos;
+			return pos;
+		};
+		auto tail = [width, &safeBoundary](const std::wstring &text) {
+			const size_t start = text.size() > size_t(width) ? safeBoundary(text, text.size() - width) : 0;
+			return text.substr(start);
 		};
 		const auto &partial = m_Text.Partial;
 		if (partial.empty() && m_Caption.size() > size_t(width)) {
-			line(tail(m_Caption.substr(0, m_Caption.size() - width)), 0, RGB(255, 255, 255));
-			line(tail(m_Caption), mid, RGB(255, 255, 255));
+			const size_t split = safeBoundary(m_Caption, m_Caption.size() - width);
+			line(tail(m_Caption.substr(0, split)), 0, RGB(255, 255, 255));
+			line(m_Caption.substr(split), mid, RGB(255, 255, 255));
 		} else {
 			line(tail(m_Caption), partial.empty() ? mid / 2 : 0, RGB(255, 255, 255));
 			line(tail(partial), mid, RGB(255, 226, 120));
@@ -764,9 +801,9 @@ private:
 			case WM_SIZE: {
 				int w = LOWORD(lp), h = HIWORD(lp);
 				int row = MulDiv(26, GetDpiForWindow(hwnd), 96);
-				MoveWindow(GetDlgItem(hwnd, Status), 4, 0, w - 8, row, TRUE);
-				MoveWindow(GetDlgItem(hwnd, History), 0, row, w, std::max(0, h - 4 * row), TRUE);
-				MoveWindow(GetDlgItem(hwnd, Partial), 4, h - 3 * row, w - 8, 2 * row, TRUE);
+				MoveWindow(GetDlgItem(hwnd, Status), 4, 0, std::max(0, w - 8), row, TRUE);
+				MoveWindow(GetDlgItem(hwnd, History), 0, row, std::max(0, w), std::max(0, h - 4 * row), TRUE);
+				MoveWindow(GetDlgItem(hwnd, Partial), 4, std::max(0, h - 3 * row), std::max(0, w - 8), 2 * row, TRUE);
 				const int n = static_cast<int>(std::size(Buttons));
 				for (int i = 0; i < n; ++i)
 					MoveWindow(GetDlgItem(hwnd, Buttons[i]), i * w / n, h - row, (i + 1) * w / n - i * w / n, row, TRUE);

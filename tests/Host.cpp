@@ -38,7 +38,15 @@ static const ShowDialogInfo *Dialog;
 static void (*Script)(HWND);
 constexpr UINT WM_SCRIPT = WM_APP + 100;
 
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAILED: %s (line %d)\n", #x, __LINE__); exit(1); } } while (0)
+static std::wstring g_ReadOnlyCleanupPath;
+static void CleanupReadOnly()
+{
+	if (!g_ReadOnlyCleanupPath.empty()) {
+		SetFileAttributesW(g_ReadOnlyCleanupPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+		g_ReadOnlyCleanupPath.clear();
+	}
+}
+#define CHECK(x) do { if (!(x)) { CleanupReadOnly(); fprintf(stderr, "FAILED: %s (line %d)\n", #x, __LINE__); exit(1); } } while (0)
 
 static LRESULT CALLBACK Callback(PluginParam *, MessageCode message, LPARAM fn, LPARAM data)
 {
@@ -82,7 +90,7 @@ static LRESULT CALLBACK Callback(PluginParam *, MessageCode message, LPARAM fn, 
 }
 
 // Reads the data chunk of a 16 kHz mono 16-bit PCM WAV file.
-static std::vector<short> ReadWav(const char *path)
+static std::vector<short> ReadWav(const wchar_t *path)
 {
 	std::ifstream file(path, std::ios::binary);
 	char riff[12];
@@ -92,6 +100,7 @@ static std::vector<short> ReadWav(const char *path)
 		unsigned size;
 		CHECK(file.read(id, 4) && file.read(reinterpret_cast<char *>(&size), 4));
 		if (!memcmp(id, "fmt ", 4)) {
+			CHECK(size >= 16);
 			std::vector<char> fmt(size);
 			CHECK(file.read(fmt.data(), size));
 			CHECK(*reinterpret_cast<short *>(&fmt[0]) == 1 && *reinterpret_cast<short *>(&fmt[2]) == 1
@@ -101,7 +110,8 @@ static std::vector<short> ReadWav(const char *path)
 			CHECK(file.read(reinterpret_cast<char *>(pcm.data()), size));
 			return pcm;
 		} else {
-			file.seekg(size + (size & 1), std::ios::cur);
+			file.seekg(static_cast<std::streamoff>(size) + (size & 1), std::ios::cur);
+			CHECK(file.good());
 		}
 	}
 }
@@ -139,27 +149,35 @@ static void HideCuda()
 	if (auto env = GetEnvironmentStringsW()) {
 		for (auto p = env; *p; p += wcslen(p) + 1) {
 			const std::wstring entry(p);
-			if (entry.rfind(L"CUDA_PATH", 0) == 0)
-				names.push_back(entry.substr(0, entry.find(L'=')));
+			const auto eq = entry.find(L'=');
+			if (eq != std::wstring::npos && eq >= 9 && _wcsnicmp(entry.c_str(), L"CUDA_PATH", 9) == 0)
+				names.push_back(entry.substr(0, eq));
 		}
 		FreeEnvironmentStringsW(env);
 	}
 	for (const auto &name : names)
 		SetEnvironmentVariableW(name.c_str(), nullptr);
-	std::wstring path(32767, L'\0'), kept;
-	path.resize(GetEnvironmentVariableW(L"PATH", &path[0], static_cast<DWORD>(path.size())));
+	std::wstring path, kept;
+	const DWORD needed = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+	if (needed > 0) {
+		path.resize(needed);
+		const DWORD len = GetEnvironmentVariableW(L"PATH", path.data(), needed);
+		path.resize(len < needed ? len : 0);
+	}
 	for (size_t start = 0; start <= path.size();) {
 		size_t end = path.find(L';', start);
 		if (end == std::wstring::npos)
 			end = path.size();
 		const auto dir = path.substr(start, end - start);
+		start = end + 1;
+		if (dir.empty())
+			continue;
 		WIN32_FIND_DATAW found;
 		HANDLE find = FindFirstFileW((dir + L"\\cudart64_*.dll").c_str(), &found);
 		if (find != INVALID_HANDLE_VALUE)
 			FindClose(find);
-		else if (!dir.empty())
+		else
 			kept += dir + L";";
-		start = end + 1;
 	}
 	SetEnvironmentVariableW(L"PATH", kept.c_str());
 	fprintf(stderr, "CUDA hidden (%zu CUDA_PATH variables)\n", names.size());
@@ -193,10 +211,11 @@ static int ClockSeconds(const std::wstring &line)
 	return h * 3600 + m * 60 + s;
 }
 
-// From a to b in seconds, across midnight.
+// From a to b in seconds, across midnight (treating small backward clock skew as 0).
 static int Elapsed(int a, int b)
 {
-	return (b - a + 86400) % 86400;
+	const int diff = (b - a + 86400) % 86400;
+	return diff >= 86395 ? 0 : diff;
 }
 
 static int NowSeconds()
@@ -365,6 +384,7 @@ static int SettingsTest()
 
 	// 4. A failed save is reported in the plugin's own message box.
 	CHECK(SetFileAttributesW(ini, FILE_ATTRIBUTE_READONLY));
+	g_ReadOnlyCleanupPath = ini;
 	static bool reported;
 	reported = false;
 	Script = [](HWND dialog) {
@@ -381,6 +401,7 @@ static int SettingsTest()
 	CHECK(settings() == TRUE);
 	CHECK(reported);
 	CHECK(SetFileAttributesW(ini, FILE_ATTRIBUTE_NORMAL));
+	g_ReadOnlyCleanupPath.clear();
 
 	CHECK(finish());
 	DestroyWindow(param.hwndApp);
@@ -389,11 +410,11 @@ static int SettingsTest()
 	return 0;
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, wchar_t **argv)
 {
-	if (argc == 2 && !strcmp(argv[1], "--settings"))
+	if (argc == 2 && !wcscmp(argv[1], L"--settings"))
 		return SettingsTest();
-	if (argc == 2 && !strcmp(argv[1], "--init-only")) {
+	if (argc == 2 && !wcscmp(argv[1], L"--init-only")) {
 		// A relative path would be searched for next to Host.exe first.
 		wchar_t path[MAX_PATH];
 		CHECK(GetFullPathNameW(L"WhisperCaption.tvtp", MAX_PATH, path, nullptr));
@@ -420,19 +441,16 @@ int main(int argc, char **argv)
 	CHECK(argc == 3 || argc == 4);
 	SetConsoleOutputCP(CP_UTF8);
 	std::wstring device;
-	const bool cancel = argc == 4 && !strcmp(argv[3], "mock-cancel");
-	const bool mock = cancel || (argc == 4 && !strcmp(argv[3], "mock"));
+	const bool cancel = argc == 4 && !wcscmp(argv[3], L"mock-cancel");
+	const bool mock = cancel || (argc == 4 && !wcscmp(argv[3], L"mock"));
 	if (argc == 4 && !mock) {
-		device = !strcmp(argv[3], "cpu") ? L" (CPU)" : L" (GPU)";
+		device = !wcscmp(argv[3], L"cpu") ? L" (CPU)" : L" (GPU)";
 		if (device == L" (CPU)")
 			HideCuda();
 	}
 	const auto recognizing = L"認識中" + device;
 	const auto mono = ReadWav(argv[1]);
-	// argv is in the ANSI code page. Convert so that Japanese words work too.
-	std::wstring expected(MultiByteToWideChar(CP_ACP, 0, argv[2], -1, nullptr, 0), L'\0');
-	MultiByteToWideChar(CP_ACP, 0, argv[2], -1, &expected[0], static_cast<int>(expected.size()));
-	expected.resize(wcslen(expected.c_str()));
+	const std::wstring expected(argv[2]);
 
 	// TVTest delivers 48 kHz stereo. Upsample by repetition; the plugin's
 	// low-pass filter removes the images above 8 kHz.
@@ -514,7 +532,12 @@ int main(int argc, char **argv)
 	if (mock) {
 		if (cancel) {
 			auto translating = [&] { return Text(panel.hwndItem, 101).find(L"翻訳中") != std::wstring::npos; };
-			feed(stereo);
+			// Cancel the first request at once: a small model commits a caption long
+			// before the speech ends, and the mock server answers after 4 seconds.
+			for (size_t pos = 0; pos < stereo.size() && !translating(); pos += packet) {
+				std::vector<short> part(stereo.begin() + pos, stereo.begin() + min(pos + packet, stereo.size()));
+				feed(part);
+			}
 			for (int i = 0; i < 20 && !translating(); ++i)
 				feed(silence);
 			CHECK(translating());

@@ -103,6 +103,9 @@ foreach(target whisper ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
         list(APPEND runtime_dlls "$<TARGET_FILE:${target}>")
     endif()
 endforeach()
+if(NOT runtime_dlls)
+    message(FATAL_ERROR "No whisper.cpp runtime DLL targets were found to copy")
+endif()
 add_custom_command(TARGET WhisperCaption POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${WHISPERCAPTION_PLUGINS_DIR}/WhisperCaption"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:WhisperCaption>" "${WHISPERCAPTION_PLUGINS_DIR}/"

@@ -27,6 +27,7 @@ public:
 			Silence, // Only silence since the last call: the partial text ends
 			Partial, // Text holds the text heard so far, which may change
 			Final,   // Cues are committed, and the partial text ends
+			Error,   // Fatal engine error: Text holds the status message
 		} Kind = Nothing;
 		std::vector<Cue> Cues;
 		std::wstring Text;
