@@ -71,7 +71,12 @@ def handler(record, started=0.0, record_error=None):
                     time.sleep(4)
                 translated = "翻訳テスト mock-result" if "country" in text else "翻訳テスト"
                 reply = {"choices": [{"message": {"content": translated}}]}
-                self.reply(200, b"{}" if failure else json.dumps(reply).encode())
+                try:
+                    self.reply(200, b"{}" if failure else json.dumps(reply).encode())
+                except ConnectionError:
+                    if not cancel:
+                        raise
+                    # The plugin canceled the request and closed the connection, as it should.
             except BaseException as exc:
                 if record_error is not None:
                     record_error(repr(exc))
