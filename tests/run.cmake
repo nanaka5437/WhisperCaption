@@ -30,8 +30,21 @@ if(DEFINED VAD_MODEL)
     file(TO_NATIVE_PATH "${VAD_MODEL}" vad_native)
     set(vad_line "VadModel=${vad_native}\r\n")
 endif()
-file(WRITE "${WORK_DIR}/WhisperCaption.ini"
+set(ini_utf8 "${WORK_DIR}/WhisperCaption.ini.utf8")
+file(WRITE "${ini_utf8}"
     "[Settings]\r\nModel=${model_native}\r\nLanguage=${LANGUAGE}\r\nGpu=${GPU}\r\n${vad_line}")
+# Write WhisperCaption.ini as UTF-16LE with BOM so non-ASCII model paths survive GetPrivateProfileStringW.
+# The paths go through the environment: powershell -Command does not fill $args.
+execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env "INI_FROM=${ini_utf8}" "INI_TO=${WORK_DIR}/WhisperCaption.ini"
+        powershell -NoProfile -NonInteractive -Command
+        "$ErrorActionPreference = 'Stop'; [IO.File]::WriteAllText($env:INI_TO, [IO.File]::ReadAllText($env:INI_FROM), [Text.Encoding]::Unicode)"
+    RESULT_VARIABLE ini_result
+)
+file(REMOVE "${ini_utf8}")
+if(NOT ini_result EQUAL 0)
+    message(FATAL_ERROR "Failed to write UTF-16LE WhisperCaption.ini (${ini_result})")
+endif()
 
 # DEVICE (optional): gpu or cpu, the device the status must show. cpu also
 # hides the CUDA runtime from the plugin.
