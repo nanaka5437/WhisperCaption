@@ -249,6 +249,10 @@ void Recognizer::Push(const short *data, size_t frames, int channels)
 	}
 	if (m_Stop || m_Paused)
 		return;
+	// Silence in place of the packets that met a held lock keeps the time stamps
+	// right without a restart, which would drop the audio not yet committed.
+	for (auto missed = m_ContentionDropped.exchange(0, std::memory_order_relaxed); missed > 0; --missed)
+		m_Buffer.Push(0);
 	for (size_t i = 0; i < frames; ++i) {
 		int sum = 0;
 		for (int ch = 0; ch < channels; ++ch)
@@ -368,11 +372,9 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 				engine.Restart(position);
 				continue;
 			}
-			const long long dropped48k = m_Buffer.Dropped()
-				+ m_ContentionDropped.exchange(0, std::memory_order_relaxed);
-			if (dropped48k > 0) {
+			if (m_Buffer.Dropped()) {
 				// A gap breaks both the filter history and the recognition.
-				const long long total48k = dropped48k + m_DroppedRemainder;
+				const long long total48k = m_Buffer.Dropped() + m_DroppedRemainder;
 				position += total48k / 3;
 				m_DroppedRemainder = total48k % 3;
 				engine.Restart(position);

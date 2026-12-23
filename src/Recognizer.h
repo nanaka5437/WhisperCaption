@@ -120,7 +120,7 @@ private:
 	unsigned long long m_PausedAt = 0; // GetTickCount64() when paused
 	long long m_Skipped = 0;   // 16 kHz samples paused, not yet added to the session time
 	long long m_DroppedRemainder = 0; // Remainder 48 kHz samples (< 3) from overflow drops
-	std::atomic<long long> m_ContentionDropped{0}; // 48 kHz frames dropped due to mutex contention
+	std::atomic<long long> m_ContentionDropped{0}; // 48 kHz frames Push() could not store, to be filled with silence
 	unsigned long long m_PushedAt = 0; // FILETIME (UTC) when the last buffered sample arrived
 	bool m_Dirty = false;
 	Transcript m_Result;
