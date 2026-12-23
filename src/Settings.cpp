@@ -5,7 +5,11 @@
 #include <commdlg.h>
 #include <shobjidl.h>
 #include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cwchar>
 #include <thread>
+#include <vector>
 #include "Settings.h"
 #include "resource.h"
 
@@ -19,6 +23,89 @@ constexpr wchar_t Section[] = L"Settings";
 int Clamp(int value, Range range)
 {
 	return std::clamp(value, range.Min, range.Max);
+}
+
+std::wstring JoinPath(const std::wstring &dir, const std::wstring &name)
+{
+	if (dir.empty())
+		return name;
+	if (dir.back() == L'\\' || dir.back() == L'/')
+		return dir + name;
+	return dir + L"\\" + name;
+}
+
+// Converts an existing non-UTF-16LE INI file (e.g., UTF-8 or ANSI) in place to
+// UTF-16LE with BOM so Win32 *PrivateProfile* APIs preserve non-ASCII paths.
+void EnsureUtf16Ini(const std::wstring &path, bool onlyIfNonAscii)
+{
+	HANDLE in = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (in == INVALID_HANDLE_VALUE)
+		return;
+	LARGE_INTEGER fileSize{};
+	const bool gotSize = GetFileSizeEx(in, &fileSize) != FALSE;
+	if (!gotSize || fileSize.QuadPart <= 0 || fileSize.QuadPart > 4 * 1024 * 1024) {
+		CloseHandle(in);
+		return;
+	}
+	std::vector<BYTE> raw(static_cast<size_t>(fileSize.QuadPart));
+	DWORD read = 0;
+	const bool readOk = ReadFile(in, raw.data(), static_cast<DWORD>(raw.size()), &read, nullptr)
+		&& read == raw.size();
+	CloseHandle(in);
+	if (!readOk)
+		return;
+	// Already UTF-16LE with BOM.
+	if (raw.size() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
+		return;
+	// On Load(), leave pure-ASCII existing files untouched (preserves hash/mtime).
+	if (onlyIfNonAscii && std::all_of(raw.begin(), raw.end(), [](BYTE b) { return b < 0x80; }))
+		return;
+
+	std::wstring wide;
+	if (raw.size() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF) {
+		// UTF-16BE with BOM -> swap bytes.
+		const size_t chars = (raw.size() - 2) / 2;
+		wide.resize(chars);
+		for (size_t i = 0; i < chars; ++i)
+			wide[i] = static_cast<wchar_t>((raw[2 + i * 2] << 8) | raw[2 + i * 2 + 1]);
+	} else {
+		size_t offset = 0;
+		bool utf8Bom = false;
+		if (raw.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
+			offset = 3;
+			utf8Bom = true;
+		}
+		const char *src = reinterpret_cast<const char *>(raw.data() + offset);
+		const int srcLen = static_cast<int>(raw.size() - offset);
+		if (srcLen > 0) {
+			int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, srcLen, nullptr, 0);
+			UINT codePage = CP_UTF8;
+			DWORD flags = MB_ERR_INVALID_CHARS;
+			if (needed <= 0 && !utf8Bom) {
+				codePage = CP_ACP;
+				flags = 0;
+				needed = MultiByteToWideChar(codePage, flags, src, srcLen, nullptr, 0);
+			}
+			if (needed <= 0)
+				return;
+			wide.resize(static_cast<size_t>(needed));
+			if (MultiByteToWideChar(codePage, flags, src, srcLen, wide.data(), needed) != needed)
+				return;
+		}
+	}
+
+	// Rewrite as UTF-16LE with BOM if writable (silently skip if read-only).
+	HANDLE out = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+		nullptr, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (out == INVALID_HANDLE_VALUE)
+		return;
+	const wchar_t bom = L'\uFEFF';
+	DWORD written = 0;
+	WriteFile(out, &bom, sizeof(bom), &written, nullptr);
+	if (!wide.empty())
+		WriteFile(out, wide.data(), static_cast<DWORD>(wide.size() * sizeof(wchar_t)), &written, nullptr);
+	CloseHandle(out);
 }
 
 std::wstring GetText(HWND dialog, int id)
@@ -56,7 +143,8 @@ bool ReadNumber(HWND dialog, int id, Range range, int &value, const int *empty =
 		value = *empty;
 		return true;
 	}
-	if (!text.empty() && text.size() <= 6 && std::all_of(text.begin(), text.end(), iswdigit)) {
+	if (!text.empty() && text.size() <= 6 && std::all_of(text.begin(), text.end(),
+			[](wchar_t c) { return c >= L'0' && c <= L'9'; })) {
 		value = _wtoi(text.c_str());
 		if (value >= range.Min && value <= range.Max)
 			return true;
@@ -81,9 +169,9 @@ void ListModels(HWND dialog, const SettingsDialog &self)
 	HWND combo = GetDlgItem(dialog, IDC_MODEL);
 	const auto text = GetText(dialog, IDC_MODEL);
 	SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-	for (auto pattern : {L"\\*.bin", L"\\parakeet*.gguf"}) {
+	for (auto pattern : {L"*.bin", L"parakeet*.gguf"}) {
 		WIN32_FIND_DATAW found;
-		HANDLE find = FindFirstFileW((ModelDirectory(dialog, self) + pattern).c_str(), &found);
+		HANDLE find = FindFirstFileW(JoinPath(ModelDirectory(dialog, self), pattern).c_str(), &found);
 		if (find == INVALID_HANDLE_VALUE)
 			continue;
 		do {
@@ -201,7 +289,7 @@ void BrowseModel(HWND dialog, const SettingsDialog &self)
 		return;
 	// A file in the folder is stored by its name, so that the folder can move.
 	std::wstring path(file);
-	const auto prefix = directory + L"\\";
+	const auto prefix = JoinPath(directory, L"");
 	if (path.size() > prefix.size() && !_wcsnicmp(path.c_str(), prefix.c_str(), prefix.size())
 			&& path.find(L'\\', prefix.size()) == std::wstring::npos)
 		path.erase(0, prefix.size());
@@ -255,13 +343,37 @@ void BrowseDirectory(HWND dialog, const SettingsDialog &self)
 
 void PluginSettings::Load(const std::wstring &ini)
 {
+	EnsureUtf16Ini(ini, true);
 	auto text = [&](const wchar_t *key, const std::wstring &fallback) {
-		wchar_t value[MAX_PATH]{};
-		GetPrivateProfileStringW(Section, key, fallback.c_str(), value, MAX_PATH, ini.c_str());
-		return std::wstring(value);
+		std::wstring value(MAX_PATH, L'\0');
+		for (;;) {
+			const DWORD copied = GetPrivateProfileStringW(Section, key, fallback.c_str(),
+				value.data(), static_cast<DWORD>(value.size()), ini.c_str());
+			if (copied + 1 < value.size() || value.size() >= 65536) {
+				value.resize(copied);
+				return value;
+			}
+			value.resize(value.size() * 2);
+		}
 	};
 	auto number = [&](const wchar_t *key, int fallback) {
-		return static_cast<int>(GetPrivateProfileIntW(Section, key, fallback, ini.c_str()));
+		const auto raw = text(key, L"");
+		if (raw.empty())
+			return fallback;
+		wchar_t *end = nullptr;
+		errno = 0;
+		const long long parsed = std::wcstoll(raw.c_str(), &end, 10);
+		if (end == raw.c_str())
+			return fallback;
+		while (*end == L' ' || *end == L'\t')
+			++end;
+		if (*end != L'\0')
+			return fallback;
+		if (errno == ERANGE || parsed > INT_MAX)
+			return INT_MAX;
+		if (parsed < INT_MIN)
+			return INT_MIN;
+		return static_cast<int>(parsed);
 	};
 	const PluginSettings defaults;
 	Model = text(L"Model", defaults.Model);
@@ -296,6 +408,7 @@ void PluginSettings::Load(const std::wstring &ini)
 bool PluginSettings::Save(const std::wstring &ini) const
 {
 	CreateDefaultIni(ini); // Keeps the file UTF-16, so that non-ASCII paths survive.
+	EnsureUtf16Ini(ini, false);
 	auto write = [&](const wchar_t *key, const std::wstring &value) {
 		// Empty deletes the key, so that the default applies.
 		return WritePrivateProfileStringW(Section, key, value.empty() ? nullptr : value.c_str(), ini.c_str()) != FALSE;
@@ -329,12 +442,12 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 {
 	RecognizerSettings s;
 	s.Directory = Directory.empty() ? defaultDirectory : Directory;
-	s.Model = IsRelativePath(Model) ? s.Directory + L"\\" + Model : Model;
-	s.VadModel = IsRelativePath(VadModel) ? s.Directory + L"\\" + VadModel : VadModel;
+	s.Model = IsRelativePath(Model) ? JoinPath(s.Directory, Model) : Model;
+	s.VadModel = IsRelativePath(VadModel) ? JoinPath(s.Directory, VadModel) : VadModel;
 	s.Translation = Translation;
 	for (auto *path : {&s.Translation.Server, &s.Translation.ServerModel})
 		if (!path->empty() && IsRelativePath(*path))
-			*path = s.Directory + L"\\" + *path;
+			*path = JoinPath(s.Directory, *path);
 	s.Language.clear();
 	for (wchar_t c : Language) { // Language codes are ASCII ("ja", "en", "auto").
 		if (c < 0x80)
@@ -408,7 +521,11 @@ void CreateDefaultIni(const std::wstring &path)
 
 bool IsRelativePath(const std::wstring &path)
 {
-	return !(path.size() >= 2 && (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\')));
+	if (path.empty())
+		return true;
+	if (path[0] == L'\\' || path[0] == L'/')
+		return false;
+	return !(path.size() >= 2 && path[1] == L':');
 }
 
 INT_PTR CALLBACK MessageDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, void *context)
@@ -462,8 +579,9 @@ INT_PTR CALLBACK SettingsDialog::Proc(HWND dialog, UINT msg, WPARAM wp, LPARAM, 
 		const auto hint = L"既定: " + self.DefaultDirectory;
 		SendDlgItemMessageW(dialog, IDC_DIRECTORY, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hint.c_str()));
 		SendDlgItemMessageW(dialog, IDC_THREADS, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"自動"));
-		for (int id : {IDC_THREADS, IDC_STEP, IDC_LENGTH, IDC_SILENCE})
+		for (int id : {IDC_THREADS, IDC_STEP, IDC_LENGTH, IDC_SILENCE, IDC_PORT})
 			SendDlgItemMessageW(dialog, id, EM_SETLIMITTEXT, 5, 0);
+		SendDlgItemMessageW(dialog, IDC_MINIMUM, EM_SETLIMITTEXT, 4, 0);
 		Show(dialog, self, self.Settings);
 		return TRUE;
 	}
