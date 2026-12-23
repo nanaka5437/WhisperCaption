@@ -125,7 +125,7 @@ private:
 	bool m_Dirty = false;
 	Transcript m_Result;
 
-	// Ten seconds of mono 48 kHz PCM, so that a slow inference does not lose
-	// audio. Drop oldest samples on overflow.
-	AudioBuffer m_Buffer{48000 * 10};
+	// Twenty seconds of mono 48 kHz PCM: the longest StepMs, and ten seconds more
+	// so that a slow inference does not lose audio. Drop oldest samples on overflow.
+	AudioBuffer m_Buffer{48000 * 20};
 };

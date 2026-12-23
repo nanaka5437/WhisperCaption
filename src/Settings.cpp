@@ -430,7 +430,11 @@ bool PluginSettings::Save(const std::wstring &ini) const
 	ok &= write(L"TranslationServer", Translation.Server);
 	ok &= write(L"TranslationServerModel", Translation.ServerModel);
 	// An explicit empty value means no extra arguments. A missing key uses the defaults.
-	ok &= WritePrivateProfileStringW(Section, L"TranslationServerArgs", Translation.ServerArgs.c_str(), ini.c_str()) != FALSE;
+	// Reading strips a pair of quotes around the value: add one for it to strip.
+	auto args = Translation.ServerArgs;
+	if (args.size() >= 2 && args.front() == args.back() && (args.front() == L'"' || args.front() == L'\''))
+		args = L'"' + args + L'"';
+	ok &= WritePrivateProfileStringW(Section, L"TranslationServerArgs", args.c_str(), ini.c_str()) != FALSE;
 	ok &= write(L"Language", Language);
 	ok &= write(L"Threads", Threads ? std::to_wstring(Threads) : L"");
 	ok &= write(L"Gpu", Gpu ? L"1" : L"0");
@@ -453,8 +457,8 @@ RecognizerSettings PluginSettings::Resolve(const std::wstring &defaultDirectory)
 			*path = JoinPath(s.Directory, *path);
 	s.Language.clear();
 	for (wchar_t c : Language) { // Language codes are ASCII ("ja", "en", "auto").
-		if (c < 0x80)
-			s.Language += static_cast<char>(c);
+		if (c < 0x80) // whisper.cpp knows them in lower case only.
+			s.Language += static_cast<char>(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
 	}
 	const int cores = static_cast<int>(std::thread::hardware_concurrency());
 	s.Threads = Threads ? Threads : std::clamp(cores / 2, 1, 8);
