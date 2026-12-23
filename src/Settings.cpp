@@ -430,7 +430,11 @@ bool PluginSettings::Save(const std::wstring &ini) const
 	ok &= write(L"TranslationServer", Translation.Server);
 	ok &= write(L"TranslationServerModel", Translation.ServerModel);
 	// An explicit empty value means no extra arguments. A missing key uses the defaults.
-	ok &= WritePrivateProfileStringW(Section, L"TranslationServerArgs", Translation.ServerArgs.c_str(), ini.c_str()) != FALSE;
+	// Reading strips a pair of quotes around the value: add one for it to strip.
+	auto args = Translation.ServerArgs;
+	if (args.size() >= 2 && args.front() == args.back() && (args.front() == L'"' || args.front() == L'\''))
+		args = L'"' + args + L'"';
+	ok &= WritePrivateProfileStringW(Section, L"TranslationServerArgs", args.c_str(), ini.c_str()) != FALSE;
 	ok &= write(L"Language", Language);
 	ok &= write(L"Threads", Threads ? std::to_wstring(Threads) : L"");
 	ok &= write(L"Gpu", Gpu ? L"1" : L"0");

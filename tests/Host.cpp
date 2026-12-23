@@ -381,6 +381,13 @@ static int SettingsTest()
 	CHECK(settings() == TRUE);
 	CHECK(IniValue(ini, L"Threads") == L"<none>");
 	CHECK(IniValue(ini, L"TranslationServerArgs").empty());
+	Script = [](HWND dialog) {
+		SetDlgItemTextW(dialog, IDC_SERVER_ARGS, L"\"--log-file\" \"D:\\my logs\\a.log\"");
+		Press(dialog, IDOK);
+	};
+	CHECK(settings() == TRUE);
+	// The profile API strips the quotes around a value. The arguments keep theirs.
+	CHECK(IniValue(ini, L"TranslationServerArgs") == L"\"--log-file\" \"D:\\my logs\\a.log\"");
 
 	// 4. A failed save is reported in the plugin's own message box.
 	CHECK(SetFileAttributesW(ini, FILE_ATTRIBUTE_READONLY));
