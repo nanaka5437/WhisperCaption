@@ -220,7 +220,7 @@ TranslationServerArgs=-c 2048 -np 1 -ngl 99 --jinja
 
 - The 16-bit PCM received from TVTest's SetAudioCallback is mixed down to mono by averaging all channels (with spatial audio, all 24 channels of 22.2ch are received as is). The audio thread only writes into a 20-second buffer and never waits for recognition. When dual mono audio is mixed, select the audio on the TVTest side.
 - A worker thread applies a low-pass filter, resamples to 16 kHz, and every `StepMs` recognizes a growing audio window with `whisper_full()` (the same method as whisper.cpp's `examples/stream`). The sentence is finalized when the last 0.7 seconds are quiet or `LengthMs` is reached, and the next window starts with the last 0.2 seconds kept.
-- No inference runs when the whole window is below `SilenceLevel`. Segments with a high `no_speech` probability and non-speech tokens are removed. Even so, background music and the like can still produce false output such as 「ご視聴ありがとうございました」 ("Thank you for watching").
+- No inference runs when the whole window is below `SilenceLevel`. Segments with a high `no_speech` probability and non-speech tokens are removed. Text that Whisper is unsure of is also dropped when the window has next to no voice, and words that it repeats endlessly are shown once. When a stock phrase replaces the speech of a whole window, the text from before is used. Even so, background music and the like can still produce false output such as 「ご視聴ありがとうございました」 ("Thank you for watching"), and a faint sentence ending right after a cut at `LengthMs` can be lost.
 - When changing channels or disabling, a running inference is interrupted with the abort callback.
 - If inference cannot keep up with the audio, audio older than 20 seconds is discarded. If this continues, use a smaller model, the GPU, or a larger `StepMs`.
 - Captions are positioned using TVTest's internal window class name `TVTest Video Container`. If they do not appear with a derived version or a special renderer, check the panel instead.
@@ -260,6 +260,7 @@ No tuner is used. Configure with a model to run the tests with ctest.
 
 The following tests run even without a model:
 
+- `speech_check`: voices are told from noise, and repeated words are found and kept once
 - `creates_default_ini`: the ini is created with the defaults if it does not exist, an existing ini is not changed, and a UTF-8 ini with Japanese text is converted to UTF-16
 - `settings_dialog`: the settings dialog shows the defaults and the list of models, rejects out-of-range values, saves to the ini, and handles Cancel and 「既定値に戻す」 (Restore defaults)
 

@@ -6,6 +6,7 @@
 #include "Engine.h"
 #include "Recognizer.h"
 #include "CaptionTiming.h"
+#include "SpeechCheck.h"
 #include "Text.h"
 #include "whisper.h"
 #include "ggml-backend.h"
@@ -15,6 +16,14 @@ static_assert(WHISPER_SAMPLE_RATE == Engine::SampleRate);
 constexpr int SampleRate = Engine::SampleRate;
 constexpr size_t KeepSamples = SampleRate / 5;  // Overlap kept between windows (200 ms)
 constexpr size_t TailSamples = SampleRate * 7 / 10; // Trailing silence that ends an utterance
+
+// Measured with large-v3-turbo on Japanese speech with recorded pauses. Average
+// log probability of the tokens: about -0.1 for speech, -0.5 for made-up text.
+constexpr float PauseVoice = 0.1f;     // Fewer seconds of voice in a window are a pause.
+constexpr float VoiceFloor = 0.0015f;  // The voice may be this quiet (RMS) where it fades out.
+constexpr float PauseLogProb = -0.2f;  // Text in a pause has to be this sure.
+constexpr size_t MissedTokens = 10;    // When text this long shrinks to less than half as the
+constexpr float MissedLogProb = -0.1f; // window grows, and is less sure than this, it is wrong.
 
 float Rms(const float *begin, const float *end)
 {
@@ -30,6 +39,20 @@ void Log(ggml_log_level level, const char *text, void *)
 {
 	if (level >= GGML_LOG_LEVEL_WARN)
 		OutputDebugStringA(text);
+}
+
+// Ends a repetition loop while decoding: the token that would start the next
+// round is not allowed, and Whisper goes on with the speech or stops. Without
+// this it repeats the words until the token limit and loses what follows.
+void EndLoop(whisper_context *, whisper_state *, const whisper_token_data *tokens, int count,
+	float *logits, void *)
+{
+	constexpr int longest = static_cast<int>(SpeechCheck::LoopUnit * SpeechCheck::LoopTimes);
+	std::vector<int> ids;
+	for (int i = std::max(0, count - longest); i < count; ++i)
+		ids.push_back(tokens[i].id);
+	if (const size_t unit = SpeechCheck::LoopAtEnd(ids))
+		logits[ids[ids.size() - unit]] = -INFINITY;
 }
 
 // Loads whisper.dll, ggml.dll and the ggml backends from the plugin's folder.
@@ -104,7 +127,8 @@ bool LoadWhisper(const std::wstring &directory)
 // Recognizes a window that grows by Step() samples: the text so far is the
 // partial text, and the window is committed at a pause in speech or when it
 // reaches LengthMs. Its last 200 ms start the next window, so the first caption
-// of a window may repeat the last one, and is then dropped.
+// of a window may repeat the last one, and is then dropped. Text that Whisper
+// made up is dropped, and loops are said once.
 class WhisperEngine final : public Engine {
 public:
 	~WhisperEngine() override
@@ -167,6 +191,7 @@ public:
 		m_Params.suppress_nst = true;     // No "(音楽)" style non-speech tokens
 		m_Params.temperature_inc = 0.0f;  // No fallback decoding. Faster, fewer hallucinations.
 		m_Params.no_speech_thold = 0.6f;
+		m_Params.logits_filter_callback = EndLoop;
 		return true;
 	}
 
@@ -176,6 +201,8 @@ public:
 	void Restart(long long position) override
 	{
 		m_Window.clear();
+		m_Kept = 0;
+		m_Heard = {};
 		m_Start = position;
 		m_Last.clear();
 	}
@@ -224,9 +251,65 @@ public:
 			return output;
 		}
 
-		std::vector<Cue> cues;
-		long long firstOffset = 0;
-		std::wstring text;
+		auto heard = Read(SpeechCheck::VoicedSeconds(m_Window.data() + m_Kept, m_Window.size() - m_Kept,
+			std::min(VoiceFloor, m_Settings.SilenceLevel / 2), PauseVoice) >= PauseVoice, translating);
+		// Sometimes a stock phrase replaces the speech of a whole window. Then use
+		// the text from before it grew, and leave the newer audio to the next window.
+		if (Missed(heard)) {
+			heard = m_Heard;
+		} else {
+			heard.Samples = m_Window.size();
+			m_Heard = heard;
+		}
+		auto &cues = heard.Cues;
+
+		if (translating && commit && !limit && !cues.empty()
+				&& !CaptionTiming::SentenceEnd(cues.back().Text) && !quiet(SampleRate * 11 / 10))
+			commit = false;
+
+		if (!commit) {
+			output.Kind = Output::Partial;
+			output.Text = std::move(heard.Text);
+			return output;
+		}
+
+		// Use the language of this window, including when Language=auto.
+		if (context.Language) {
+			if (const auto code = whisper_lang_str(whisper_full_lang_id(m_Context)))
+				output.Language = Widen(code);
+		}
+		auto previous = std::move(m_Last);
+		m_Last.clear();
+		for (auto &cue : cues) {
+			if (CaptionTiming::Replayed(previous, cue.Text, &cue == &cues.front(), heard.FirstOffset, KeepSamples))
+				continue;
+			m_Last = cue.Text;
+			output.Cues.push_back(std::move(cue));
+		}
+		output.Kind = Output::Final;
+		KeepTail(m_Window.size() - heard.Samples + KeepSamples);
+		return output;
+	}
+
+private:
+	struct Heard {
+		std::vector<Cue> Cues;
+		std::wstring Text;
+		long long FirstOffset = 0; // Start of the first cue in the window
+		size_t Samples = 0;        // Length of the window it was heard in
+		size_t Tokens = 0;         // Without loops
+		float LogProb = 0;         // Average of the tokens
+	};
+
+	// What whisper_full() recognized in the window. Without speech, text is
+	// kept only when Whisper is sure of it: whispering has no voice either.
+	Heard Read(bool speech, bool translating) const
+	{
+		Heard heard;
+		auto &cues = heard.Cues;
+		auto &text = heard.Text;
+		double total = 0;
+		size_t count = 0;
 		const int segments = whisper_full_n_segments(m_Context);
 		for (int i = 0; i < segments; ++i) {
 			if (whisper_full_get_segment_no_speech_prob(m_Context, i) > m_Params.no_speech_thold)
@@ -234,13 +317,34 @@ public:
 			const char *raw = whisper_full_get_segment_text(m_Context, i);
 			if (!raw)
 				continue;
+			std::vector<int> tokens;
+			double sum = 0;
+			for (int k = 0; k < whisper_full_n_tokens(m_Context, i); ++k) {
+				const auto token = whisper_full_get_token_data(m_Context, i, k);
+				if (token.id >= whisper_token_eot(m_Context))
+					continue; // Timestamps and other special tokens
+				tokens.push_back(token.id);
+				sum += token.plog;
+			}
+			if (!speech && sum < PauseLogProb * tokens.size())
+				continue;
+			std::string once;
+			const auto keep = SpeechCheck::WithoutLoops(tokens);
+			if (keep.size() < tokens.size()) {
+				for (size_t k : keep)
+					once += whisper_token_to_str(m_Context, tokens[k]);
+				raw = once.c_str();
+			}
 			auto segment = Trim(Widen(raw));
 			if (segment.empty())
 				continue;
+			heard.Tokens += keep.size();
+			count += tokens.size();
+			total += sum;
 			// Timestamps are in 10 ms units.
 			const long long t0 = std::max(0LL, m_Start + whisper_full_get_segment_t0(m_Context, i) * SampleRate / 100);
 			if (cues.empty())
-				firstOffset = t0 - m_Start;
+				heard.FirstOffset = t0 - m_Start;
 			const long long t1 = std::max(t0, m_Start + whisper_full_get_segment_t1(m_Context, i) * SampleRate / 100);
 			if (!text.empty() && text.back() < 128 && segment.front() < 128)
 				text += L' ';
@@ -257,36 +361,18 @@ public:
 			}
 			cues.push_back({t0, t1, std::move(segment)});
 		}
-
-		if (translating && commit && !limit && !cues.empty()
-				&& !CaptionTiming::SentenceEnd(cues.back().Text) && !quiet(SampleRate * 11 / 10))
-			commit = false;
-
-		if (!commit) {
-			output.Kind = Output::Partial;
-			output.Text = std::move(text);
-			return output;
-		}
-
-		// Use the language of this window, including when Language=auto.
-		if (context.Language) {
-			if (const auto code = whisper_lang_str(whisper_full_lang_id(m_Context)))
-				output.Language = Widen(code);
-		}
-		auto previous = std::move(m_Last);
-		m_Last.clear();
-		for (auto &cue : cues) {
-			if (CaptionTiming::Replayed(previous, cue.Text, &cue == &cues.front(), firstOffset, KeepSamples))
-				continue;
-			m_Last = cue.Text;
-			output.Cues.push_back(std::move(cue));
-		}
-		output.Kind = Output::Final;
-		KeepTail(KeepSamples);
-		return output;
+		if (count)
+			heard.LogProb = static_cast<float>(total / count);
+		return heard;
 	}
 
-private:
+	// Whether the speech in m_Heard is gone from what was heard after the window grew.
+	bool Missed(const Heard &heard) const
+	{
+		return m_Heard.Tokens >= MissedTokens && heard.Tokens * 2 < m_Heard.Tokens
+			&& (!heard.Tokens || heard.LogProb < MissedLogProb);
+	}
+
 	// Drops all but the last keep samples of the window.
 	void KeepTail(size_t keep)
 	{
@@ -294,6 +380,8 @@ private:
 			m_Start += static_cast<long long>(m_Window.size() - keep);
 			m_Window.erase(m_Window.begin(), m_Window.end() - keep);
 		}
+		m_Kept = std::min(m_Window.size(), KeepSamples);
+		m_Heard = {};
 	}
 
 	RecognizerSettings m_Settings; // m_Params.language points into it.
@@ -302,6 +390,8 @@ private:
 	bool m_Gpu = false;
 	size_t m_Step = 0, m_Length = 0;
 	std::vector<float> m_Window; // 16 kHz mono, the audio being recognized
+	size_t m_Kept = 0;           // Samples at its start that the last window had too
+	Heard m_Heard;               // The last good text of the window as it grew
 	long long m_Start = 0;       // Position of m_Window[0] since the session started
 	std::wstring m_Last;         // The last caption committed, which the next window may repeat
 };

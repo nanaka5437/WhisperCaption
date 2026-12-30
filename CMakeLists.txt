@@ -54,6 +54,7 @@ add_library(WhisperCaption SHARED
     src/WhisperEngine.cpp
     src/Settings.cpp
     src/Settings.h
+    src/SpeechCheck.h
     src/Text.h
     src/resource.h
 )
@@ -126,6 +127,12 @@ if(WHISPERCAPTION_BUILD_TESTS)
     add_dependencies(WhisperCaptionTestHost WhisperCaption)
 
     enable_testing()
+    # Checks SpeechCheck.h without the plugin.
+    add_executable(SpeechCheckTest tests/SpeechCheck.cpp)
+    target_compile_features(SpeechCheckTest PRIVATE cxx_std_20)
+    target_compile_options(SpeechCheckTest PRIVATE /utf-8 /W4)
+    add_test(NAME speech_check COMMAND SpeechCheckTest)
+
     # Needs neither a model nor a GPU, so it always runs.
     add_test(NAME creates_default_ini
         COMMAND ${CMAKE_COMMAND}
